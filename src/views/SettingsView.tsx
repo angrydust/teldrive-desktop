@@ -487,7 +487,7 @@ export function SettingsView() {
             <div>
               <h2 className="text-lg font-semibold">播放器设置</h2>
               <p className="text-xs text-zinc-500 mt-1">
-                默认使用系统播放器打开媒体文件；所有外部播放器均通过本地 Rust 代理以当前下载线程数（{form.downloadThreads} 线程）并发预读加速播放。
+                默认使用系统播放器通过本地鉴权代理零缓冲直连流式播放，完整保留 TelDrive 服务端流式预读与快速拖动响应。
               </p>
             </div>
 

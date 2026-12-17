@@ -16,7 +16,7 @@ pub fn detect_players() -> Vec<DetectedPlayer> {
         id: "system".to_string(),
         name: "系统默认播放器（默认）".to_string(),
         available: true,
-        description: "优先调用本机已安装的 IINA / VLC / QuickTime，通过本地代理多线程并发拉流播放".to_string(),
+        description: "优先调用本机已安装的 IINA / VLC / QuickTime，零缓冲直连流式播放".to_string(),
     }];
 
     #[cfg(target_os = "macos")]
