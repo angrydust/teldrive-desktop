@@ -9,7 +9,7 @@ fn default_auth_mode() -> String {
 }
 
 fn default_preferred_player() -> String {
-    "builtin".to_string()
+    "system".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +121,9 @@ impl ConfigManager {
 
         if loaded.download_dir.trim().is_empty() {
             loaded.download_dir = AppConfig::default().download_dir;
+        }
+        if loaded.preferred_player.trim().is_empty() || loaded.preferred_player == "builtin" {
+            loaded.preferred_player = "system".to_string();
         }
 
         Self {

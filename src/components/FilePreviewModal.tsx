@@ -20,7 +20,6 @@ export function FilePreviewModal({ file, onClose, onDownload }: Props) {
 
   const kind = file ? getPreviewKind(file) : "none";
   const playable = file ? isPlayableMedia(file) : false;
-  const externalPlayers = players.filter((p) => p.id !== "builtin");
   const streamThreads = config?.downloadThreads ?? 4;
 
   useEffect(() => {
@@ -110,23 +109,23 @@ export function FilePreviewModal({ file, onClose, onDownload }: Props) {
             <div className="relative">
               <div className="flex items-center rounded-lg overflow-hidden bg-white/10 hover:bg-white/15 transition-colors">
                 <button
-                  onClick={() => handleExternalPlay("system")}
+                  onClick={() => handleExternalPlay(config?.preferredPlayer || "system")}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-white"
                 >
                   <ExternalLink className="size-3.5" />
-                  外部播放器
+                  系统播放器播放
                 </button>
                 <button
                   onClick={() => setPlayerMenuOpen((v) => !v)}
                   className="px-1.5 py-1.5 border-l border-white/15 text-white/80 hover:bg-white/10"
-                  title="选择外部播放器"
+                  title="选择播放器"
                 >
                   <ChevronDown className="size-3.5" />
                 </button>
               </div>
               {playerMenuOpen && (
                 <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-[#161922] border border-white/15 shadow-2xl py-1 z-20">
-                  {externalPlayers.map((p) => (
+                  {players.map((p) => (
                     <button
                       key={p.id}
                       disabled={!p.available}
@@ -172,24 +171,6 @@ export function FilePreviewModal({ file, onClose, onDownload }: Props) {
             alt={file.name}
             className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
           />
-        ) : kind === "video" ? (
-          <video
-            src={streamUrl}
-            controls
-            autoPlay
-            className="w-full max-w-5xl max-h-[82vh] rounded-lg bg-black shadow-2xl"
-          />
-        ) : kind === "audio" ? (
-          <div className="w-full max-w-md bg-[#161922] border border-white/10 rounded-2xl p-8 flex flex-col items-center gap-5 text-white">
-            <div className="size-16 rounded-2xl bg-[#0066FF] flex items-center justify-center">
-              <Play className="size-7 fill-white text-white ml-0.5" />
-            </div>
-            <div className="text-center">
-              <div className="font-medium text-[15px] break-all">{file.name}</div>
-              <div className="text-[12px] text-white/50 mt-1 tabular">{formatBytes(file.size)}</div>
-            </div>
-            <audio src={streamUrl} controls autoPlay className="w-full" />
-          </div>
         ) : kind === "pdf" ? (
           <iframe
             src={streamUrl}
@@ -210,19 +191,21 @@ export function FilePreviewModal({ file, onClose, onDownload }: Props) {
           </div>
         ) : (
           <div className="text-center text-white/75 space-y-4">
-            <p className="text-[13.5px]">暂不支持内置预览此文件类型</p>
+            <p className="text-[13.5px]">
+              {playable ? "使用系统播放器进行多线程流式播放" : "暂不支持预览此文件类型"}
+            </p>
             <div className="flex items-center justify-center gap-2.5">
               <button
-                onClick={() => handleExternalPlay("system")}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-[13px]"
+                onClick={() => handleExternalPlay(config?.preferredPlayer || "system")}
+                style={{ backgroundColor: "var(--accent)" }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] text-white"
               >
-                <ExternalLink className="size-4" />
-                外部应用打开
+                <Play className="size-4 fill-current" />
+                系统播放器打开
               </button>
               <button
                 onClick={() => onDownload(file)}
-                style={{ backgroundColor: "var(--accent)" }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] text-white"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-[13px] text-white"
               >
                 <Download className="size-4" />
                 多线程下载

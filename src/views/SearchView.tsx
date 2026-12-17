@@ -59,13 +59,9 @@ export function SearchView() {
   };
 
   const handlePlay = async (file: FileEntry) => {
-    if (!config?.preferredPlayer || config.preferredPlayer === "builtin") {
-      setPreviewFile(file);
-      return;
-    }
     try {
       await nativeApi.playWithExternalPlayer(file.id, file.name);
-      toast(`已调用播放器打开「${file.name}」`, "success");
+      toast(`已使用系统播放器打开「${file.name}」`, "success");
     } catch (e) {
       toast(String(e), "error");
     }
@@ -134,11 +130,15 @@ export function SearchView() {
             {items.map((file) => (
               <div
                 key={file.id}
-                onDoubleClick={() => file.kind === "file" && setPreviewFile(file)}
+                onDoubleClick={() =>
+                  file.kind === "file" && (isPlayableMedia(file) ? handlePlay(file) : setPreviewFile(file))
+                }
                 className="flex items-center justify-between gap-4 px-4 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
               >
                 <button
-                  onClick={() => file.kind === "file" && setPreviewFile(file)}
+                  onClick={() =>
+                    file.kind === "file" && (isPlayableMedia(file) ? handlePlay(file) : setPreviewFile(file))
+                  }
                   className="flex items-center gap-3 min-w-0 flex-1 text-left"
                 >
                   <FileIcon file={file} className="size-5 shrink-0" />

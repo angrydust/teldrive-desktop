@@ -246,7 +246,7 @@ export function LoginView({
             你的 Telegram 云盘，原生桌面体验。
           </h1>
           <p className="text-[13.5px] leading-relaxed text-slate-400">
-            Rust 多线程分块上传与 Range 并发下载，内置多线程流媒体播放器，完整管理频道、分享与存储。
+            Rust 多线程分块上传与 Range 并发下载，支持系统播放器多线程流式播放，完整管理频道、分享与存储。
           </p>
         </div>
 

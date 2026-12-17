@@ -138,16 +138,13 @@ export function SharedView({ mode }: { mode: "shared" | "shared-with-me" }) {
                   {isPlayableMedia(entry.file) && (
                     <button
                       onClick={() => {
-                        if (!config?.preferredPlayer || config.preferredPlayer === "builtin") {
-                          setPreviewFile(entry.file);
-                        } else {
-                          nativeApi
-                            .playWithExternalPlayer(entry.file.id, entry.file.name)
-                            .catch((e) => toast(String(e), "error"));
-                        }
+                        nativeApi
+                          .playWithExternalPlayer(entry.file.id, entry.file.name)
+                          .then(() => toast(`已使用系统播放器打开「${entry.file.name}」`, "success"))
+                          .catch((e) => toast(String(e), "error"));
                       }}
                       className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/60"
-                      title="播放"
+                      title="系统播放器播放"
                     >
                       <Play className="size-4 fill-current" />
                     </button>

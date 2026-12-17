@@ -12,20 +12,12 @@ pub struct DetectedPlayer {
 }
 
 pub fn detect_players() -> Vec<DetectedPlayer> {
-    let mut players = vec![
-        DetectedPlayer {
-            id: "builtin".to_string(),
-            name: "内置多线程播放器（默认）".to_string(),
-            available: true,
-            description: "默认推荐：应用内直接播放，使用与下载相同的多线程并发拉流加速，支持拖动进度条".to_string(),
-        },
-        DetectedPlayer {
-            id: "system".to_string(),
-            name: "系统默认外部播放器".to_string(),
-            available: true,
-            description: "优先调用本机已安装的 IINA / VLC / QuickTime 打开媒体流".to_string(),
-        },
-    ];
+    let mut players = vec![DetectedPlayer {
+        id: "system".to_string(),
+        name: "系统默认播放器（默认）".to_string(),
+        available: true,
+        description: "优先调用本机已安装的 IINA / VLC / QuickTime，通过本地代理多线程并发拉流播放".to_string(),
+    }];
 
     #[cfg(target_os = "macos")]
     {

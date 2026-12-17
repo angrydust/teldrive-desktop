@@ -175,6 +175,8 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
   const handleOpenItem = (file: FileEntry) => {
     if (file.kind === "folder") {
       navigateToFolder({ id: file.id, name: file.name });
+    } else if (isPlayableMedia(file)) {
+      handlePlayMedia(file);
     } else {
       setPreviewFile(file);
     }
@@ -198,18 +200,10 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
     }
   };
 
-  const handlePlayMedia = async (file: FileEntry, forceExternal = false) => {
-    if (!forceExternal && (!config?.preferredPlayer || config.preferredPlayer === "builtin")) {
-      setPreviewFile(file);
-      return;
-    }
+  const handlePlayMedia = async (file: FileEntry) => {
     try {
-      await nativeApi.playWithExternalPlayer(
-        file.id,
-        file.name,
-        forceExternal && config?.preferredPlayer === "builtin" ? "system" : undefined,
-      );
-      toast(`已使用外部播放器打开「${file.name}」`, "success");
+      await nativeApi.playWithExternalPlayer(file.id, file.name);
+      toast(`已使用系统播放器打开「${file.name}」`, "success");
     } catch (e) {
       toast(String(e), "error");
     }
@@ -550,7 +544,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
                             style={{ backgroundColor: "var(--bg-canvas)" }}
                             className="absolute right-0 top-8 z-30 w-44 rounded-xl hairline shadow-xl py-1 text-[12.5px]"
                           >
-                            {file.kind === "file" && (
+                            {file.kind === "file" && !playable && (
                               <button
                                 onClick={() => {
                                   setMenuFileId(null);
@@ -565,12 +559,12 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
                               <button
                                 onClick={() => {
                                   setMenuFileId(null);
-                                  handlePlayMedia(file, true);
+                                  handlePlayMedia(file);
                                 }}
                                 style={{ color: "var(--accent)" }}
                                 className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
                               >
-                                <Play className="size-3.5" /> 外部播放器打开
+                                <Play className="size-3.5" /> 系统播放器播放
                               </button>
                             )}
                             {file.kind === "file" && (
