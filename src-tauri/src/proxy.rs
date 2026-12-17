@@ -8,9 +8,9 @@ use axum::{
     Router,
 };
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, RwLock, Semaphore};
@@ -131,7 +131,6 @@ fn parse_range_header(range_val: &str, total_size: u64) -> Option<(u64, u64)> {
     let (start_str, end_str) = first.split_once('-')?;
 
     if start_str.is_empty() {
-        // Suffix range: bytes=-500
         let suffix: u64 = end_str.parse().ok()?;
         if suffix == 0 || total_size == 0 {
             return None;
@@ -255,12 +254,12 @@ async fn handle_stream(
         upstream_url.push_str(&qs.join("&"));
     }
 
-    // Use multi-threaded sliding-window prefetching for media playback when download_threads > 1
+    // Multi-threaded prefetching with zero-latency streaming first chunk & instant cancel on seek
     let threads = cfg.download_threads.clamp(1, 16);
     if method == Method::GET && !is_resized && threads > 1 {
         if let Some(meta) = fetch_file_meta(&state, &file_id, &upstream_url, auth.clone()).await {
-            const CHUNK_SIZE: u64 = 2 * 1024 * 1024; // 2 MiB per concurrent prefetch chunk
-            if meta.accept_ranges && meta.total_size > CHUNK_SIZE {
+            const MIN_MULTI_LEN: u64 = 4 * 1024 * 1024; // Only parallelize ranges > 4 MiB (skip small seek probes)
+            if meta.accept_ranges && meta.total_size > MIN_MULTI_LEN {
                 let range_hdr = req_headers
                     .get(header::RANGE)
                     .and_then(|v| v.to_str().ok());
@@ -280,7 +279,7 @@ async fn handle_stream(
                 };
 
                 let req_len = end - start + 1;
-                if req_len > CHUNK_SIZE {
+                if req_len > MIN_MULTI_LEN {
                     return build_multithreaded_stream_response(
                         state.client.clone(),
                         upstream_url,
@@ -290,14 +289,13 @@ async fn handle_stream(
                         end,
                         is_partial,
                         threads,
-                        CHUNK_SIZE,
                     );
                 }
             }
         }
     }
 
-    // Fallback: single-stream passthrough (for HEAD, thumbnails, small files, or 1 thread)
+    // Fast single-stream passthrough (HEAD, thumbnails, small seek probes, or 1 thread)
     let req_method = if method == Method::HEAD {
         reqwest::Method::HEAD
     } else {
@@ -333,8 +331,10 @@ fn build_multithreaded_stream_response(
     end: u64,
     is_partial: bool,
     threads: usize,
-    chunk_size: u64,
 ) -> Response {
+    const FIRST_CHUNK_SIZE: u64 = 512 * 1024; // 512 KiB streamed immediately for instant seek TTFB
+    const PREFETCH_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MiB per concurrent prefetch chunk
+
     let content_length = end - start + 1;
     let status = if is_partial {
         StatusCode::PARTIAL_CONTENT
@@ -342,32 +342,100 @@ fn build_multithreaded_stream_response(
         StatusCode::OK
     };
 
-    // Bounded channel keeps memory footprint small while prefetching `threads` chunks ahead
-    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(threads.max(2) * 2);
+    // Tight channel keeps memory low and propagates backpressure immediately on seek
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(threads.max(2) + 2);
 
     tokio::spawn(async move {
+        // Phase 1: Stream the first 512 KiB directly packet-by-packet so the player gets keyframes instantly
+        let first_end = (start + FIRST_CHUNK_SIZE - 1).min(end);
+        let first_range = format!("bytes={start}-{first_end}");
+        let mut first_req = client.get(&upstream_url).header("Range", &first_range);
+        if let Some((k, v)) = &auth {
+            first_req = first_req.header(*k, v);
+        }
+
+        let first_resp = tokio::select! {
+            _ = tx.closed() => return,
+            r = first_req.send() => r,
+        };
+
+        match first_resp {
+            Ok(resp) if resp.status().is_success() => {
+                let mut stream = resp.bytes_stream();
+                loop {
+                    let next_item = tokio::select! {
+                        _ = tx.closed() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Some(Ok(b)) => {
+                            if tx.send(Ok(b)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Some(Err(e)) => {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    format!("Initial stream error: {e}"),
+                                )))
+                                .await;
+                            return;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            Ok(resp) => {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("Upstream HTTP {}", resp.status()),
+                    )))
+                    .await;
+                return;
+            }
+            Err(e) => {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("Upstream network error: {e}"),
+                    )))
+                    .await;
+                return;
+            }
+        }
+
+        if first_end >= end || tx.is_closed() {
+            return;
+        }
+
+        // Phase 2: Multi-threaded sliding-window prefetching for sustained high-speed playback
         let sem = Arc::new(Semaphore::new(threads));
-        let mut chunk_handles: std::collections::VecDeque<
+        let mut chunk_handles: VecDeque<
             tokio::task::JoinHandle<Result<Bytes, std::io::Error>>,
-        > = std::collections::VecDeque::new();
+        > = VecDeque::new();
 
-        let mut next_offset = start;
-        let max_inflight = threads * 2;
+        let mut next_offset = first_end + 1;
+        let max_inflight = threads;
 
-        loop {
-            // Fill sliding window of concurrent range fetches
+        'outer: loop {
             while next_offset <= end && chunk_handles.len() < max_inflight {
                 if tx.is_closed() {
-                    break;
+                    break 'outer;
                 }
                 let c_start = next_offset;
-                let c_end = (c_start + chunk_size - 1).min(end);
+                let c_end = (c_start + PREFETCH_CHUNK_SIZE - 1).min(end);
                 next_offset = c_end + 1;
 
-                let permit = match sem.clone().acquire_owned().await {
-                    Ok(p) => p,
-                    Err(_) => break,
+                let permit = tokio::select! {
+                    _ = tx.closed() => break 'outer,
+                    p = sem.clone().acquire_owned() => match p {
+                        Ok(p) => p,
+                        Err(_) => break 'outer,
+                    }
                 };
+
                 let client = client.clone();
                 let url = upstream_url.clone();
                 let auth = auth.clone();
@@ -384,10 +452,7 @@ fn build_multithreaded_stream_response(
                         match req.send().await {
                             Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                                 Ok(b) => return Ok(b),
-                                Err(e) if attempts < 2 => {
-                                    attempts += 1;
-                                    let _ = e;
-                                }
+                                Err(_) if attempts < 2 => attempts += 1,
                                 Err(e) => {
                                     return Err(std::io::Error::new(
                                         std::io::ErrorKind::Other,
@@ -395,19 +460,14 @@ fn build_multithreaded_stream_response(
                                     ));
                                 }
                             },
-                            Ok(resp) if attempts < 2 => {
-                                attempts += 1;
-                                let _ = resp.status();
-                            }
+                            Ok(_) if attempts < 2 => attempts += 1,
                             Ok(resp) => {
                                 return Err(std::io::Error::new(
                                     std::io::ErrorKind::Other,
                                     format!("Upstream HTTP {}", resp.status()),
                                 ));
                             }
-                            Err(_) if attempts < 2 => {
-                                attempts += 1;
-                            }
+                            Err(_) if attempts < 2 => attempts += 1,
                             Err(e) => {
                                 return Err(std::io::Error::new(
                                     std::io::ErrorKind::Other,
@@ -415,31 +475,35 @@ fn build_multithreaded_stream_response(
                                 ));
                             }
                         }
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     }
                 });
 
                 chunk_handles.push_back(handle);
             }
 
-            let Some(front) = chunk_handles.pop_front() else {
+            let Some(mut front) = chunk_handles.pop_front() else {
                 break;
             };
 
-            if tx.is_closed() {
-                front.abort();
-                break;
-            }
+            // Instantly abort all inflight upstream fetches the millisecond the player seeks/disconnects
+            let awaited = tokio::select! {
+                _ = tx.closed() => {
+                    front.abort();
+                    break 'outer;
+                }
+                res = &mut front => res,
+            };
 
-            match front.await {
+            match awaited {
                 Ok(Ok(bytes)) => {
                     if tx.send(Ok(bytes)).await.is_err() {
-                        break;
+                        break 'outer;
                     }
                 }
                 Ok(Err(e)) => {
                     let _ = tx.send(Err(e)).await;
-                    break;
+                    break 'outer;
                 }
                 Err(e) => {
                     let _ = tx
@@ -448,12 +512,12 @@ fn build_multithreaded_stream_response(
                             format!("Chunk task aborted: {e}"),
                         )))
                         .await;
-                    break;
+                    break 'outer;
                 }
             }
         }
 
-        // Abort any remaining prefetched tasks if client disconnected / seeked
+        // Cleanly abort every remaining prefetch task immediately
         for h in chunk_handles {
             h.abort();
         }
