@@ -195,8 +195,8 @@ impl UploadManager {
         let tasks_ref = self.tasks.clone();
         let cancel_ref = self.cancel_flags.clone();
 
-        let auth_header = cfg.auth_header();
         let server_url = cfg.server_url.clone();
+        let config_mgr_clone = config_mgr.clone();
 
         tokio::spawn(async move {
             let result = run_upload_job(
@@ -211,7 +211,7 @@ impl UploadManager {
                 &conflict_policy,
                 retries,
                 &server_url,
-                auth_header,
+                config_mgr_clone,
                 client,
                 cancel_flag.clone(),
                 tasks_ref.clone(),
@@ -262,7 +262,7 @@ async fn run_upload_job(
     conflict_policy: &str,
     retries: usize,
     server_url: &str,
-    auth: Option<(&'static str, String)>,
+    config_mgr: Arc<ConfigManager>,
     client: reqwest::Client,
     cancel_flag: Arc<AtomicBool>,
     tasks: Arc<Mutex<HashMap<String, UploadTaskState>>>,
@@ -280,7 +280,7 @@ async fn run_upload_job(
         .map(|st| chrono::DateTime::<chrono::Utc>::from(st).to_rfc3339())
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
 
-    // 1. Create upload session
+    // 1. Create upload session (with automatic 401 token refresh)
     let mut create_body = serde_json::json!({
         "name": file_name,
         "size": total_bytes,
@@ -296,18 +296,39 @@ async fn run_upload_job(
         }
     }
 
-    let mut create_req = client
-        .post(format!("{base}/v1/uploads"))
-        .header("Idempotency-Key", uuid::Uuid::new_v4().to_string())
-        .json(&create_body);
-    if let Some((k, v)) = &auth {
-        create_req = create_req.header(*k, v);
+    let idem_key = uuid::Uuid::new_v4().to_string();
+    let mut resp = {
+        let cfg = config_mgr.get().await;
+        let mut req = client
+            .post(format!("{base}/v1/uploads"))
+            .header("Idempotency-Key", &idem_key)
+            .json(&create_body);
+        if let Some((k, v)) = cfg.auth_header() {
+            req = req.header(k, v);
+        }
+        req.send()
+            .await
+            .map_err(|e| format!("创建上传会话失败: {e}"))?
+    };
+
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let failed_tok = config_mgr.get().await.access_token;
+        if crate::api::refresh_tokens_if_needed(&client, &config_mgr, Some(&failed_tok)).await {
+            let cfg = config_mgr.get().await;
+            let mut req = client
+                .post(format!("{base}/v1/uploads"))
+                .header("Idempotency-Key", &idem_key)
+                .json(&create_body);
+            if let Some((k, v)) = cfg.auth_header() {
+                req = req.header(k, v);
+            }
+            resp = req
+                .send()
+                .await
+                .map_err(|e| format!("创建上传会话失败: {e}"))?;
+        }
     }
 
-    let resp = create_req
-        .send()
-        .await
-        .map_err(|e| format!("创建上传会话失败: {e}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -348,8 +369,8 @@ async fn run_upload_job(
             url.push_str(&format!("&cursor={}", urlencoding::encode(c)));
         }
         let mut req = client.get(&url);
-        if let Some((k, v)) = &auth {
-            req = req.header(*k, v);
+        if let Some((k, v)) = config_mgr.get().await.auth_header() {
+            req = req.header(k, v);
         }
         if let Ok(r) = req.send().await {
             if r.status().is_success() {
@@ -436,7 +457,7 @@ async fn run_upload_job(
         let client = client.clone();
         let base = base.clone();
         let session_id = session.id.clone();
-        let auth = auth.clone();
+        let config_mgr = config_mgr.clone();
         let file_path = file_path.to_string();
         let cancel_flag = cancel_flag.clone();
         let uploaded_counter = uploaded_counter.clone();
@@ -473,18 +494,32 @@ async fn run_upload_job(
                 if cancel_flag.load(Ordering::SeqCst) {
                     return Err("上传已取消".to_string());
                 }
+                let cfg_now = config_mgr.get().await;
                 let mut req = client
                     .put(&url)
                     .header("Content-Type", "application/octet-stream")
                     .body(payload.clone());
-                if let Some((k, v)) = &auth {
-                    req = req.header(*k, v);
+                if let Some((k, v)) = cfg_now.auth_header() {
+                    req = req.header(k, v);
                 }
                 match req.send().await {
                     Ok(r) if r.status().is_success() => {
                         uploaded_counter.fetch_add(len as u64, Ordering::Relaxed);
                         completed_parts_counter.fetch_add(1, Ordering::Relaxed);
                         return Ok(());
+                    }
+                    Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                        if crate::api::refresh_tokens_if_needed(
+                            &client,
+                            &config_mgr,
+                            Some(&cfg_now.access_token),
+                        )
+                        .await
+                        {
+                            continue;
+                        }
+                        let txt = r.text().await.unwrap_or_default();
+                        return Err(format!("分片 #{part_no} 认证失败 (401): {txt}"));
                     }
                     Ok(r) => {
                         let status = r.status();
@@ -533,21 +568,41 @@ async fn run_upload_job(
         return Err("上传已取消".to_string());
     }
 
-    // 4. Complete upload session
-    let mut complete_req = client
-        .post(format!(
-            "{base}/v1/uploads/{}/complete",
-            urlencoding::encode(&session.id)
-        ))
-        .header("Idempotency-Key", uuid::Uuid::new_v4().to_string());
-    if let Some((k, v)) = &auth {
-        complete_req = complete_req.header(*k, v);
-    }
+    // 4. Complete upload session (with automatic 401 token refresh)
+    let complete_idem = uuid::Uuid::new_v4().to_string();
+    let complete_url = format!(
+        "{base}/v1/uploads/{}/complete",
+        urlencoding::encode(&session.id)
+    );
+    let mut complete_resp = {
+        let cfg = config_mgr.get().await;
+        let mut req = client
+            .post(&complete_url)
+            .header("Idempotency-Key", &complete_idem);
+        if let Some((k, v)) = cfg.auth_header() {
+            req = req.header(k, v);
+        }
+        req.send()
+            .await
+            .map_err(|e| format!("完成上传请求失败: {e}"))?
+    };
 
-    let complete_resp = complete_req
-        .send()
-        .await
-        .map_err(|e| format!("完成上传请求失败: {e}"))?;
+    if complete_resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let failed_tok = config_mgr.get().await.access_token;
+        if crate::api::refresh_tokens_if_needed(&client, &config_mgr, Some(&failed_tok)).await {
+            let cfg = config_mgr.get().await;
+            let mut req = client
+                .post(&complete_url)
+                .header("Idempotency-Key", &complete_idem);
+            if let Some((k, v)) = cfg.auth_header() {
+                req = req.header(k, v);
+            }
+            complete_resp = req
+                .send()
+                .await
+                .map_err(|e| format!("完成上传请求失败: {e}"))?;
+        }
+    }
 
     if !complete_resp.status().is_success() {
         let status = complete_resp.status();

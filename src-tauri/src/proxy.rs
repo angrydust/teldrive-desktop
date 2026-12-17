@@ -29,33 +29,68 @@ fn log_proxy(msg: &str) {
     }
 }
 
-const CHUNK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB aligned chunk per long-lived TCP stream
-const MAX_CACHED_CHUNKS: usize = 12; // Up to 96 MiB in-memory chunk cache for instant seek/replay
-const PREFETCH_UNLOCK_BYTES: u64 = 1024 * 1024; // Unlock multi-thread prefetch only after 1 MiB real playback (avoids probe storms)
+const CHUNK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB chunk per long-lived TCP stream
+const MAX_CACHED_SEGMENTS: usize = 16; // Up to ~128 MiB in-memory segment cache for instant seek & non-interleaved MP4 ping-pong
+const PREFETCH_UNLOCK_BYTES: u64 = 1024 * 1024; // Unlock multi-thread prefetch only after 1 MiB real playback
+
+struct CachedSegment {
+    file_id: String,
+    start: u64,
+    data: Bytes,
+}
 
 #[derive(Default)]
 struct ChunkCache {
-    map: HashMap<(String, u64), Bytes>,
-    order: VecDeque<(String, u64)>,
+    segments: VecDeque<CachedSegment>,
+    in_flight: std::collections::HashSet<(String, u64)>,
 }
 
 impl ChunkCache {
-    fn get(&self, file_id: &str, chunk_idx: u64) -> Option<Bytes> {
-        self.map.get(&(file_id.to_string(), chunk_idx)).cloned()
-    }
-
-    fn insert(&mut self, file_id: String, chunk_idx: u64, data: Bytes) {
-        let key = (file_id, chunk_idx);
-        if self.map.contains_key(&key) {
-            return;
-        }
-        while self.order.len() >= MAX_CACHED_CHUNKS {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
+    /// Returns cached bytes starting at `offset` (up to `max_end` inclusive) if any cached segment covers `offset`.
+    fn get_from(&self, file_id: &str, offset: u64, max_end: u64) -> Option<Bytes> {
+        for seg in self.segments.iter().rev() {
+            if seg.file_id == file_id {
+                let seg_end = seg.start + seg.data.len() as u64;
+                if offset >= seg.start && offset < seg_end {
+                    let rel_start = (offset - seg.start) as usize;
+                    let avail_end = (max_end + 1).min(seg_end);
+                    let rel_end = (avail_end - seg.start) as usize;
+                    if rel_start < rel_end {
+                        return Some(seg.data.slice(rel_start..rel_end));
+                    }
+                }
             }
         }
-        self.order.push_back(key.clone());
-        self.map.insert(key, data);
+        None
+    }
+
+    fn insert(&mut self, file_id: String, start: u64, data: Bytes) {
+        if data.is_empty() {
+            return;
+        }
+        let new_end = start + data.len() as u64;
+        // Skip if an existing segment already fully covers this range
+        if self.segments.iter().any(|s| {
+            s.file_id == file_id && s.start <= start && (s.start + s.data.len() as u64) >= new_end
+        }) {
+            return;
+        }
+        while self.segments.len() >= MAX_CACHED_SEGMENTS {
+            self.segments.pop_front();
+        }
+        self.segments.push_back(CachedSegment {
+            file_id,
+            start,
+            data,
+        });
+    }
+
+    fn try_mark_in_flight(&mut self, file_id: &str, chunk_idx: u64) -> bool {
+        self.in_flight.insert((file_id.to_string(), chunk_idx))
+    }
+
+    fn clear_in_flight(&mut self, file_id: &str, chunk_idx: u64) {
+        self.in_flight.remove(&(file_id.to_string(), chunk_idx));
     }
 }
 
@@ -214,7 +249,18 @@ async fn fetch_file_meta(
     if let Some((k, v)) = auth {
         req = req.header(k, v);
     }
-    let resp = req.send().await.ok()?;
+    let mut resp = req.send().await.ok()?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let failed_tok = state.config.get().await.access_token;
+        if crate::api::refresh_tokens_if_needed(&state.client, &state.config, Some(&failed_tok)).await {
+            let cfg_now = state.config.get().await;
+            let mut retry_req = state.client.head(upstream_url);
+            if let Some((k, v)) = cfg_now.auth_header() {
+                retry_req = retry_req.header(k, v);
+            }
+            resp = retry_req.send().await.ok()?;
+        }
+    }
     if !resp.status().is_success() {
         return None;
     }
@@ -331,10 +377,10 @@ async fn handle_stream(
                 if req_len > CHUNK_SIZE {
                     return build_streaming_multithread_response(
                         state.client.clone(),
+                        state.config.clone(),
                         state.chunk_cache.clone(),
                         file_id,
                         upstream_url,
-                        auth,
                         meta,
                         start,
                         end,
@@ -389,81 +435,176 @@ struct StreamingChunkWorker {
     handle: JoinHandle<()>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_streaming_chunk_worker(
     client: reqwest::Client,
+    config: Arc<ConfigManager>,
     chunk_cache: Arc<RwLock<ChunkCache>>,
     file_id: String,
     url: String,
-    auth: Option<(&'static str, String)>,
     start: u64,
     end: u64,
-    total_size: u64,
+    finish_for_cache: bool,
 ) -> StreamingChunkWorker {
     // Enough channel slots to buffer an entire 8 MiB chunk even with 4 KiB TLS records
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(2048);
 
     let handle = tokio::spawn(async move {
         let chunk_idx = start / CHUNK_SIZE;
-        let aligned_start = chunk_idx * CHUNK_SIZE;
-        let aligned_end = ((chunk_idx + 1) * CHUNK_SIZE - 1).min(total_size - 1);
-        let is_full_aligned = start == aligned_start && end == aligned_end;
+        let expected_len = (end - start + 1) as usize;
 
-        // 1. Fast path: check 8 MiB aligned chunk cache (0ms latency on seeks/header re-reads)
-        if end <= aligned_end {
-            if let Some(cached) = chunk_cache.read().await.get(&file_id, chunk_idx) {
-                let rel_start = (start - aligned_start) as usize;
-                let rel_end = (end - aligned_start + 1) as usize;
-                if rel_end <= cached.len() && rel_start < rel_end {
-                    let slice = cached.slice(rel_start..rel_end);
-                    // Emit in 256 KiB slices so backpressure and cancellation stay responsive
-                    let mut pos = 0usize;
-                    while pos < slice.len() {
-                        let next_pos = (pos + 256 * 1024).min(slice.len());
-                        if tx.send(Ok(slice.slice(pos..next_pos))).await.is_err() {
-                            return;
+        // 1. Fast path: check in-memory segment cache (0ms latency on seeks & non-interleaved MP4 ping-pong)
+        if let Some(cached_slice) = chunk_cache.read().await.get_from(&file_id, start, end) {
+            let mut pos = 0usize;
+            while pos < cached_slice.len() {
+                let next_pos = (pos + 256 * 1024).min(cached_slice.len());
+                if tx
+                    .send(Ok(cached_slice.slice(pos..next_pos)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                pos = next_pos;
+            }
+            // If cached segment covered the entire requested chunk, we are done!
+            let covered_end = start + cached_slice.len() as u64 - 1;
+            if covered_end >= end {
+                return;
+            }
+            // Otherwise continue fetching only the uncovered tail
+            let tail_start = covered_end + 1;
+            let mut cur = tail_start;
+            while cur <= end {
+                if tx.is_closed() {
+                    return;
+                }
+                let cfg_now = config.get().await;
+                let mut req = client
+                    .get(&url)
+                    .header("Range", format!("bytes={cur}-{end}"));
+                if let Some((k, v)) = cfg_now.auth_header() {
+                    req = req.header(k, v);
+                }
+                let resp = tokio::select! {
+                    _ = tx.closed() => return,
+                    r = req.send() => r,
+                };
+                match resp {
+                    Ok(r) if r.status().is_success() => {
+                        let mut stream = r.bytes_stream();
+                        while let Some(item) = tokio::select! {
+                            _ = tx.closed() => return,
+                            it = stream.next() => it,
+                        } {
+                            match item {
+                                Ok(b) => {
+                                    let rem = (end - cur + 1) as usize;
+                                    let s = if b.len() > rem { b.slice(0..rem) } else { b };
+                                    cur += s.len() as u64;
+                                    if tx.send(Ok(s)).await.is_err() {
+                                        return;
+                                    }
+                                    if cur > end {
+                                        return;
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx
+                                        .send(Err(std::io::Error::new(
+                                            std::io::ErrorKind::Other,
+                                            format!("Stream tail error: {e}"),
+                                        )))
+                                        .await;
+                                    return;
+                                }
+                            }
                         }
-                        pos = next_pos;
+                    }
+                    _ => return,
+                }
+            }
+            return;
+        }
+
+        // 2. Network streaming path — always collect bytes into cache_buf so any completed chunk
+        // (aligned or unaligned) becomes 0ms-cached for subsequent ping-pong seeks!
+        let mut cache_buf: Vec<u8> = Vec::with_capacity(expected_len);
+        let mut cur = start;
+        let mut attempts = 0usize;
+        let mut receiver_closed = false;
+        let mut marked_in_flight = false;
+
+        while cur <= end {
+            if !receiver_closed && tx.is_closed() {
+                if !finish_for_cache || cur == start {
+                    if marked_in_flight {
+                        chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
                     }
                     return;
                 }
+                receiver_closed = true;
             }
-        }
 
-        // 2. Network streaming path (also populates cache when reading a full aligned chunk)
-        let mut cache_buf: Option<Vec<u8>> = if is_full_aligned {
-            Some(Vec::with_capacity((end - start + 1) as usize))
-        } else {
-            None
-        };
-
-        let mut cur = start;
-        let mut attempts = 0usize;
-
-        while cur <= end {
-            if tx.is_closed() {
-                return;
-            }
+            let cfg_now = config.get().await;
             let range_hdr = format!("bytes={cur}-{end}");
             let mut req = client.get(&url).header("Range", &range_hdr);
-            if let Some((k, v)) = &auth {
-                req = req.header(*k, v);
+            if let Some((k, v)) = cfg_now.auth_header() {
+                req = req.header(k, v);
             }
 
-            let resp = tokio::select! {
-                _ = tx.closed() => return,
-                r = req.send() => r,
+            let resp = if receiver_closed {
+                req.send().await
+            } else {
+                tokio::select! {
+                    _ = tx.closed() => {
+                        if marked_in_flight {
+                            chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
+                        }
+                        return;
+                    }
+                    r = req.send() => r,
+                }
             };
 
             let resp = match resp {
                 Ok(r) if r.status().is_success() => r,
-                Ok(r) => {
-                    if attempts >= 2 {
+                Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                    if crate::api::refresh_tokens_if_needed(
+                        &client,
+                        &config,
+                        Some(&cfg_now.access_token),
+                    )
+                    .await
+                    {
+                        continue;
+                    }
+                    if !receiver_closed {
                         let _ = tx
                             .send(Err(std::io::Error::new(
                                 std::io::ErrorKind::Other,
-                                format!("Upstream HTTP {}", r.status()),
+                                "Upstream HTTP 401 Unauthorized",
                             )))
                             .await;
+                    }
+                    if marked_in_flight {
+                        chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
+                    }
+                    return;
+                }
+                Ok(r) => {
+                    if attempts >= 2 || receiver_closed {
+                        if !receiver_closed {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    format!("Upstream HTTP {}", r.status()),
+                                )))
+                                .await;
+                        }
+                        if marked_in_flight {
+                            chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
+                        }
                         return;
                     }
                     attempts += 1;
@@ -471,13 +612,18 @@ fn spawn_streaming_chunk_worker(
                     continue;
                 }
                 Err(e) => {
-                    if attempts >= 2 {
-                        let _ = tx
-                            .send(Err(std::io::Error::new(
-                                std::io::ErrorKind::Other,
-                                format!("Upstream network error: {e}"),
-                            )))
-                            .await;
+                    if attempts >= 2 || receiver_closed {
+                        if !receiver_closed {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    format!("Upstream network error: {e}"),
+                                )))
+                                .await;
+                        }
+                        if marked_in_flight {
+                            chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
+                        }
                         return;
                     }
                     attempts += 1;
@@ -490,9 +636,23 @@ fn spawn_streaming_chunk_worker(
             let mut stream_failed = false;
 
             loop {
-                let next_item = tokio::select! {
-                    _ = tx.closed() => return,
-                    item = stream.next() => item,
+                let next_item = if receiver_closed {
+                    stream.next().await
+                } else {
+                    tokio::select! {
+                        _ = tx.closed() => {
+                            if finish_for_cache && cur > start {
+                                // Only let one background tail-fill run per (file_id, chunk_idx)
+                                if chunk_cache.write().await.try_mark_in_flight(&file_id, chunk_idx) {
+                                    marked_in_flight = true;
+                                    receiver_closed = true;
+                                    continue;
+                                }
+                            }
+                            return;
+                        }
+                        item = stream.next() => item,
+                    }
                 };
                 match next_item {
                     Some(Ok(b)) => {
@@ -502,34 +662,44 @@ fn spawn_streaming_chunk_worker(
                         } else {
                             b
                         };
-                        if let Some(buf) = cache_buf.as_mut() {
-                            buf.extend_from_slice(&slice);
-                        }
+                        cache_buf.extend_from_slice(&slice);
                         cur += slice.len() as u64;
-                        if tx.send(Ok(slice)).await.is_err() {
-                            return;
+                        if !receiver_closed && tx.send(Ok(slice)).await.is_err() {
+                            if finish_for_cache && cur <= end {
+                                if chunk_cache.write().await.try_mark_in_flight(&file_id, chunk_idx) {
+                                    marked_in_flight = true;
+                                    receiver_closed = true;
+                                } else {
+                                    return;
+                                }
+                            } else if cur <= end {
+                                return;
+                            }
                         }
                         if cur > end {
-                            if let Some(buf) = cache_buf.take() {
-                                if buf.len() as u64 == (end - start + 1) {
-                                    chunk_cache.write().await.insert(
-                                        file_id,
-                                        chunk_idx,
-                                        Bytes::from(buf),
-                                    );
-                                }
+                            let mut guard = chunk_cache.write().await;
+                            if cache_buf.len() == expected_len {
+                                guard.insert(file_id.clone(), start, Bytes::from(cache_buf));
+                            }
+                            if marked_in_flight {
+                                guard.clear_in_flight(&file_id, chunk_idx);
                             }
                             return;
                         }
                     }
                     Some(Err(e)) => {
-                        if attempts >= 2 {
-                            let _ = tx
-                                .send(Err(std::io::Error::new(
-                                    std::io::ErrorKind::Other,
-                                    format!("Stream read error: {e}"),
-                                )))
-                                .await;
+                        if attempts >= 2 || receiver_closed {
+                            if !receiver_closed {
+                                let _ = tx
+                                    .send(Err(std::io::Error::new(
+                                        std::io::ErrorKind::Other,
+                                        format!("Stream read error: {e}"),
+                                    )))
+                                    .await;
+                            }
+                            if marked_in_flight {
+                                chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
+                            }
                             return;
                         }
                         attempts += 1;
@@ -542,11 +712,17 @@ fn spawn_streaming_chunk_worker(
             }
 
             if !stream_failed && cur <= end {
-                if attempts >= 2 {
+                if attempts >= 2 || receiver_closed {
+                    if marked_in_flight {
+                        chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
+                    }
                     return;
                 }
                 attempts += 1;
             }
+        }
+        if marked_in_flight {
+            chunk_cache.write().await.clear_in_flight(&file_id, chunk_idx);
         }
     });
 
@@ -556,10 +732,10 @@ fn spawn_streaming_chunk_worker(
 #[allow(clippy::too_many_arguments)]
 fn build_streaming_multithread_response(
     client: reqwest::Client,
+    config: Arc<ConfigManager>,
     chunk_cache: Arc<RwLock<ChunkCache>>,
     file_id: String,
     upstream_url: String,
-    auth: Option<(&'static str, String)>,
     meta: FileMeta,
     start: u64,
     end: u64,
@@ -581,7 +757,6 @@ fn build_streaming_multithread_response(
         let mut prefetch_logged = false;
         let mut workers: VecDeque<StreamingChunkWorker> = VecDeque::new();
         let mut next_offset = start;
-        let total_size = meta.total_size;
         let log_fid = file_id.clone();
 
         log_proxy(&format!(
@@ -593,26 +768,27 @@ fn build_streaming_multithread_response(
             threads
         ));
 
-        // Align first chunk boundary to CHUNK_SIZE so every subsequent chunk is 8 MiB aligned and cacheable
+        // First chunk (finish_for_cache=true): if IINA ping-pongs away after reading 20 KiB,
+        // let this single <=8 MiB chunk finish into SegmentCache so the next ping-pong hit is 0ms!
         let first_chunk_end = (((next_offset / CHUNK_SIZE) + 1) * CHUNK_SIZE - 1).min(end);
         workers.push_back(spawn_streaming_chunk_worker(
             client.clone(),
+            config.clone(),
             chunk_cache.clone(),
             file_id.clone(),
             upstream_url.clone(),
-            auth.clone(),
             next_offset,
             first_chunk_end,
-            total_size,
+            true,
         ));
         next_offset = first_chunk_end + 1;
 
         let mut bytes_sent: u64 = 0;
+        let mut is_first_chunk = true;
 
         'outer: while let Some(mut active) = workers.pop_front() {
             loop {
                 // Only unlock multi-thread prefetch once the player has consumed >= 1 MiB of real playback data
-                // (prevents short IINA/FFmpeg header & seek probes from firing wasted concurrent requests)
                 if bytes_sent >= PREFETCH_UNLOCK_BYTES {
                     if !prefetch_logged {
                         prefetch_logged = true;
@@ -625,7 +801,9 @@ fn build_streaming_multithread_response(
                     }
                     while next_offset <= end && (workers.len() + 1) < threads {
                         if out_tx.is_closed() {
-                            active.handle.abort();
+                            if !is_first_chunk {
+                                active.handle.abort();
+                            }
                             break 'outer;
                         }
                         let c_start = next_offset;
@@ -633,20 +811,22 @@ fn build_streaming_multithread_response(
                         next_offset = c_end + 1;
                         workers.push_back(spawn_streaming_chunk_worker(
                             client.clone(),
+                            config.clone(),
                             chunk_cache.clone(),
                             file_id.clone(),
                             upstream_url.clone(),
-                            auth.clone(),
                             c_start,
                             c_end,
-                            total_size,
+                            false,
                         ));
                     }
                 }
 
                 let item = tokio::select! {
                     _ = out_tx.closed() => {
-                        active.handle.abort();
+                        if !is_first_chunk {
+                            active.handle.abort();
+                        }
                         break 'outer;
                     }
                     it = active.rx.recv() => it,
@@ -665,7 +845,9 @@ fn build_streaming_multithread_response(
                         }
                         bytes_sent += bytes.len() as u64;
                         if out_tx.send(Ok(bytes)).await.is_err() {
-                            active.handle.abort();
+                            if !is_first_chunk {
+                                active.handle.abort();
+                            }
                             break 'outer;
                         }
                     }
@@ -681,21 +863,20 @@ fn build_streaming_multithread_response(
                         break 'outer;
                     }
                     None => {
-                        // If chunk 0 was smaller than 1 MiB (e.g. seek landed near an 8 MiB boundary),
-                        // ensure the next chunk is queued even before PREFETCH_UNLOCK_BYTES is reached.
+                        is_first_chunk = false;
                         if workers.is_empty() && next_offset <= end {
                             let c_start = next_offset;
                             let c_end = (((c_start / CHUNK_SIZE) + 1) * CHUNK_SIZE - 1).min(end);
                             next_offset = c_end + 1;
                             workers.push_back(spawn_streaming_chunk_worker(
                                 client.clone(),
+                                config.clone(),
                                 chunk_cache.clone(),
                                 file_id.clone(),
                                 upstream_url.clone(),
-                                auth.clone(),
                                 c_start,
                                 c_end,
-                                total_size,
+                                false,
                             ));
                         }
                         break;

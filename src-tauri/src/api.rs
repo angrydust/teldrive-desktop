@@ -3,6 +3,10 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
+
+static REFRESH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +57,7 @@ pub async fn execute_api_request(
         && !cfg.refresh_token.is_empty();
 
     if can_refresh {
-        if try_refresh_tokens(client, config_mgr, &cfg).await {
+        if refresh_tokens_if_needed(client, config_mgr, Some(&cfg.access_token)).await {
             let refreshed_cfg = config_mgr.get().await;
             return send_once(client, &refreshed_cfg, &input).await;
         }
@@ -62,11 +66,26 @@ pub async fn execute_api_request(
     Ok(res)
 }
 
-async fn try_refresh_tokens(
+/// Serialized Bearer token refresh. If another concurrent request already rotated the
+/// access token, returns `true` immediately without re-sending the old refresh token.
+pub(crate) async fn refresh_tokens_if_needed(
     client: &reqwest::Client,
     config_mgr: &ConfigManager,
-    cfg: &AppConfig,
+    failed_access_token: Option<&str>,
 ) -> bool {
+    let lock = REFRESH_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().await;
+
+    let cfg = config_mgr.get().await;
+    if cfg.auth_mode != "bearer" || cfg.refresh_token.is_empty() || cfg.server_url.is_empty() {
+        return false;
+    }
+    if let Some(old_tok) = failed_access_token {
+        if !cfg.access_token.is_empty() && cfg.access_token != old_tok {
+            return true;
+        }
+    }
+
     let base = normalize_api_base(&cfg.server_url);
     let url = format!("{base}/v1/auth/refresh");
     let resp = client
