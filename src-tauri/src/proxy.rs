@@ -7,16 +7,28 @@ use axum::{
     routing::any,
     Router,
 };
-use futures_util::TryStreamExt;
+use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::Deserialize;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tokio::sync::{mpsc, RwLock};
+use tokio::task::JoinHandle;
+
+#[derive(Clone)]
+struct FileMeta {
+    total_size: u64,
+    content_type: String,
+    accept_ranges: bool,
+}
 
 #[derive(Clone)]
 pub struct ProxyState {
     pub client: reqwest::Client,
     pub config: Arc<ConfigManager>,
     pub token: String,
+    meta_cache: Arc<RwLock<HashMap<String, FileMeta>>>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +87,7 @@ pub async fn start_local_proxy(
         client,
         config,
         token: token.clone(),
+        meta_cache: Arc::new(RwLock::new(HashMap::new())),
     };
 
     let app = Router::new()
@@ -113,6 +126,88 @@ async fn handle_profile_photo(
     }
 }
 
+fn parse_range_header(range_val: &str, total_size: u64) -> Option<(u64, u64)> {
+    let s = range_val.trim().strip_prefix("bytes=")?;
+    let first = s.split(',').next()?.trim();
+    let (start_str, end_str) = first.split_once('-')?;
+
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 || total_size == 0 {
+            return None;
+        }
+        let start = total_size.saturating_sub(suffix);
+        return Some((start, total_size - 1));
+    }
+
+    let start: u64 = start_str.parse().ok()?;
+    if start >= total_size {
+        return None;
+    }
+    let end = if end_str.is_empty() {
+        total_size - 1
+    } else {
+        end_str.parse::<u64>().ok()?.min(total_size - 1)
+    };
+    if start > end {
+        return None;
+    }
+    Some((start, end))
+}
+
+async fn fetch_file_meta(
+    state: &ProxyState,
+    file_id: &str,
+    upstream_url: &str,
+    auth: Option<(&'static str, String)>,
+) -> Option<FileMeta> {
+    if let Some(cached) = state.meta_cache.read().await.get(file_id).cloned() {
+        return Some(cached);
+    }
+
+    let mut req = state.client.head(upstream_url);
+    if let Some((k, v)) = auth {
+        req = req.header(k, v);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let total_size = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())?;
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+
+    let accept_ranges = resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("bytes"))
+        .unwrap_or(false);
+
+    let meta = FileMeta {
+        total_size,
+        content_type,
+        accept_ranges,
+    };
+
+    let mut cache = state.meta_cache.write().await;
+    if cache.len() > 256 {
+        cache.clear();
+    }
+    cache.insert(file_id.to_string(), meta.clone());
+    Some(meta)
+}
+
 async fn handle_stream(
     State(state): State<ProxyState>,
     method: Method,
@@ -132,6 +227,7 @@ async fn handle_stream(
     if cfg.server_url.is_empty() {
         return (StatusCode::BAD_REQUEST, "Server not configured").into_response();
     }
+    let auth = cfg.auth_header();
 
     let mut upstream_url = format!(
         "{}/v1/files/{}/content/{}",
@@ -140,6 +236,7 @@ async fn handle_stream(
         urlencoding::encode(&file_name)
     );
 
+    let is_resized = query.w.is_some() || query.h.is_some() || query.q.is_some();
     let mut qs = Vec::new();
     if let Some(w) = query.w {
         qs.push(format!("w={w}"));
@@ -158,16 +255,60 @@ async fn handle_stream(
         upstream_url.push_str(&qs.join("&"));
     }
 
+    // Large-chunk (8 MiB) streaming multi-thread accelerator:
+    // - Streams chunk 0 packet-by-packet immediately (zero TTFB / instant seek)
+    // - Prefetches upcoming 8 MiB chunks concurrently across `threads` long TCP connections
+    // - Instantly aborts all background tasks the moment the player disconnects/seeks
+    let threads = cfg.download_threads.clamp(1, 6);
+    if method == Method::GET && !is_resized && threads > 1 {
+        if let Some(meta) = fetch_file_meta(&state, &file_id, &upstream_url, auth.clone()).await {
+            const CHUNK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB per long-lived TCP stream
+            if meta.accept_ranges && meta.total_size > CHUNK_SIZE {
+                let range_hdr = req_headers
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok());
+
+                let (start, end, is_partial) = match range_hdr {
+                    Some(r) => match parse_range_header(r, meta.total_size) {
+                        Some((s, e)) => (s, e, true),
+                        None => {
+                            return (
+                                StatusCode::RANGE_NOT_SATISFIABLE,
+                                [(header::CONTENT_RANGE, format!("bytes */{}", meta.total_size))],
+                            )
+                                .into_response();
+                        }
+                    },
+                    None => (0, meta.total_size - 1, false),
+                };
+
+                let req_len = end - start + 1;
+                if req_len > CHUNK_SIZE {
+                    return build_streaming_multithread_response(
+                        state.client.clone(),
+                        upstream_url,
+                        auth,
+                        meta,
+                        start,
+                        end,
+                        is_partial,
+                        threads,
+                        CHUNK_SIZE,
+                    );
+                }
+            }
+        }
+    }
+
+    // Single-stream passthrough for HEAD, thumbnails, short seek probes, or 1 thread
     let req_method = if method == Method::HEAD {
         reqwest::Method::HEAD
     } else {
         reqwest::Method::GET
     };
 
-    // Zero-overhead 1:1 streaming passthrough:
-    // Preserves TelDrive server's native multi-thread MTProto stream buffer & ensures instant seek cancellation.
     let mut upstream_req = state.client.request(req_method, &upstream_url);
-    if let Some((k, v)) = cfg.auth_header() {
+    if let Some((k, v)) = auth {
         upstream_req = upstream_req.header(k, v);
     }
 
@@ -183,6 +324,247 @@ async fn handle_stream(
         Ok(resp) => forward_reqwest_response(resp),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
     }
+}
+
+struct StreamingChunkWorker {
+    rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+    handle: JoinHandle<()>,
+}
+
+fn spawn_streaming_chunk_worker(
+    client: reqwest::Client,
+    url: String,
+    auth: Option<(&'static str, String)>,
+    start: u64,
+    end: u64,
+) -> StreamingChunkWorker {
+    // Enough channel slots to buffer an 8 MiB chunk (~16–64 KiB packets) smoothly in RAM while prefetching
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(512);
+
+    let handle = tokio::spawn(async move {
+        let mut cur = start;
+        let mut attempts = 0usize;
+
+        while cur <= end {
+            if tx.is_closed() {
+                return;
+            }
+            let range_hdr = format!("bytes={cur}-{end}");
+            let mut req = client.get(&url).header("Range", &range_hdr);
+            if let Some((k, v)) = &auth {
+                req = req.header(*k, v);
+            }
+
+            let resp = tokio::select! {
+                _ = tx.closed() => return,
+                r = req.send() => r,
+            };
+
+            let resp = match resp {
+                Ok(r) if r.status().is_success() => r,
+                Ok(r) => {
+                    if attempts >= 2 {
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::Other,
+                                format!("Upstream HTTP {}", r.status()),
+                            )))
+                            .await;
+                        return;
+                    }
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    continue;
+                }
+                Err(e) => {
+                    if attempts >= 2 {
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::Other,
+                                format!("Upstream network error: {e}"),
+                            )))
+                            .await;
+                        return;
+                    }
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    continue;
+                }
+            };
+
+            let mut stream = resp.bytes_stream();
+            let mut stream_failed = false;
+
+            loop {
+                let next_item = tokio::select! {
+                    _ = tx.closed() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Some(Ok(b)) => {
+                        let remaining = (end - cur + 1) as usize;
+                        let slice = if b.len() > remaining {
+                            b.slice(0..remaining)
+                        } else {
+                            b
+                        };
+                        cur += slice.len() as u64;
+                        if tx.send(Ok(slice)).await.is_err() {
+                            return;
+                        }
+                        if cur > end {
+                            return;
+                        }
+                    }
+                    Some(Err(e)) => {
+                        if attempts >= 2 {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    format!("Stream read error: {e}"),
+                                )))
+                                .await;
+                            return;
+                        }
+                        attempts += 1;
+                        stream_failed = true;
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+
+            if !stream_failed && cur <= end {
+                if attempts >= 2 {
+                    return;
+                }
+                attempts += 1;
+            }
+        }
+    });
+
+    StreamingChunkWorker { rx, handle }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_streaming_multithread_response(
+    client: reqwest::Client,
+    upstream_url: String,
+    auth: Option<(&'static str, String)>,
+    meta: FileMeta,
+    start: u64,
+    end: u64,
+    is_partial: bool,
+    threads: usize,
+    chunk_size: u64,
+) -> Response {
+    let content_length = end - start + 1;
+    let status = if is_partial {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+
+    let (out_tx, out_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+
+    tokio::spawn(async move {
+        let mut workers: VecDeque<StreamingChunkWorker> = VecDeque::new();
+        let mut next_offset = start;
+
+        // Immediately start worker 0 so the very first packet streams out with zero wait
+        let c0_end = (next_offset + chunk_size - 1).min(end);
+        workers.push_back(spawn_streaming_chunk_worker(
+            client.clone(),
+            upstream_url.clone(),
+            auth.clone(),
+            next_offset,
+            c0_end,
+        ));
+        next_offset = c0_end + 1;
+
+        let mut prefetch_unlocked = false;
+
+        'outer: while let Some(mut active) = workers.pop_front() {
+            loop {
+                // Once we start receiving real bytes (not a dead seek probe), launch remaining `threads - 1` workers
+                if prefetch_unlocked {
+                    while next_offset <= end && (workers.len() + 1) < threads {
+                        if out_tx.is_closed() {
+                            active.handle.abort();
+                            break 'outer;
+                        }
+                        let c_start = next_offset;
+                        let c_end = (c_start + chunk_size - 1).min(end);
+                        next_offset = c_end + 1;
+                        workers.push_back(spawn_streaming_chunk_worker(
+                            client.clone(),
+                            upstream_url.clone(),
+                            auth.clone(),
+                            c_start,
+                            c_end,
+                        ));
+                    }
+                }
+
+                let item = tokio::select! {
+                    _ = out_tx.closed() => {
+                        active.handle.abort();
+                        break 'outer;
+                    }
+                    it = active.rx.recv() => it,
+                };
+
+                match item {
+                    Some(Ok(bytes)) => {
+                        if !prefetch_unlocked {
+                            prefetch_unlocked = true;
+                        }
+                        if out_tx.send(Ok(bytes)).await.is_err() {
+                            active.handle.abort();
+                            break 'outer;
+                        }
+                    }
+                    Some(Err(e)) => {
+                        let _ = out_tx.send(Err(e)).await;
+                        active.handle.abort();
+                        break 'outer;
+                    }
+                    None => {
+                        // Current 8 MiB chunk finished; immediately move to next already-prefetched chunk
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Abort all remaining prefetched workers instantly on seek/disconnect
+        for w in workers {
+            w.handle.abort();
+        }
+    });
+
+    let stream = futures_util::stream::unfold(out_rx, |mut rx| async {
+        rx.recv().await.map(|item| (item, rx))
+    });
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, meta.content_type)
+        .header(header::CONTENT_LENGTH, content_length.to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+
+    if is_partial {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{}", meta.total_size),
+        );
+    }
+
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Stream build error").into_response())
 }
 
 fn forward_reqwest_response(resp: reqwest::Response) -> Response {
