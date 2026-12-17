@@ -105,7 +105,10 @@ export function LoginView({
         setQrDataUrl(img);
       }
 
+      let inFlight = false;
       pollTimerRef.current = window.setInterval(async () => {
+        if (inFlight) return;
+        inFlight = true;
         try {
           const poll = await teldriveApi.telegramQrPoll(cleanUrl, res.flowId);
           if (isTokenPair(poll)) {
@@ -121,8 +124,11 @@ export function LoginView({
             });
             setQrDataUrl(refreshed);
           }
-        } catch {
-          // ignore transient poll errors until expired
+        } catch (err) {
+          stopPolling();
+          toast(`扫码轮询已停止：${String(err)}`, "error");
+        } finally {
+          inFlight = false;
         }
       }, 2200);
     } catch (e) {

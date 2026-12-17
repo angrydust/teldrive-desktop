@@ -170,6 +170,7 @@ export const teldriveApi = {
     apiRequest<TokenPair | TelegramQRLoginResponse>({
       method: "POST",
       path: "/v1/auth/telegram/qr/poll",
+      headers: idempotencyHeaders(),
       body: { flowId },
       overrideServerUrl: serverUrl,
       skipAuth: true,
