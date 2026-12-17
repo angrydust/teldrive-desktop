@@ -16,6 +16,36 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 
+const CHUNK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB aligned chunk per long-lived TCP stream
+const MAX_CACHED_CHUNKS: usize = 12; // Up to 96 MiB in-memory chunk cache for instant seek/replay
+const PREFETCH_UNLOCK_BYTES: u64 = 1024 * 1024; // Unlock multi-thread prefetch only after 1 MiB real playback (avoids probe storms)
+
+#[derive(Default)]
+struct ChunkCache {
+    map: HashMap<(String, u64), Bytes>,
+    order: VecDeque<(String, u64)>,
+}
+
+impl ChunkCache {
+    fn get(&self, file_id: &str, chunk_idx: u64) -> Option<Bytes> {
+        self.map.get(&(file_id.to_string(), chunk_idx)).cloned()
+    }
+
+    fn insert(&mut self, file_id: String, chunk_idx: u64, data: Bytes) {
+        let key = (file_id, chunk_idx);
+        if self.map.contains_key(&key) {
+            return;
+        }
+        while self.order.len() >= MAX_CACHED_CHUNKS {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, data);
+    }
+}
+
 #[derive(Clone)]
 struct FileMeta {
     total_size: u64,
@@ -29,6 +59,7 @@ pub struct ProxyState {
     pub config: Arc<ConfigManager>,
     pub token: String,
     meta_cache: Arc<RwLock<HashMap<String, FileMeta>>>,
+    chunk_cache: Arc<RwLock<ChunkCache>>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +119,7 @@ pub async fn start_local_proxy(
         config,
         token: token.clone(),
         meta_cache: Arc::new(RwLock::new(HashMap::new())),
+        chunk_cache: Arc::new(RwLock::new(ChunkCache::default())),
     };
 
     let app = Router::new()
@@ -255,14 +287,14 @@ async fn handle_stream(
         upstream_url.push_str(&qs.join("&"));
     }
 
-    // Large-chunk (8 MiB) streaming multi-thread accelerator:
-    // - Streams chunk 0 packet-by-packet immediately (zero TTFB / instant seek)
-    // - Prefetches upcoming 8 MiB chunks concurrently across `threads` long TCP connections
+    // Large-chunk (8 MiB) aligned streaming multi-thread accelerator with 96 MiB in-memory cache:
+    // - Serves hits from ChunkCache at 0ms latency (instant seek/header re-read)
+    // - Streams chunk 0 packet-by-packet immediately (zero TTFB)
+    // - Only unlocks multi-thread prefetch after 1 MiB is consumed so IINA/FFmpeg seek probes never flood upstream
     // - Instantly aborts all background tasks the moment the player disconnects/seeks
     let threads = cfg.download_threads.clamp(1, 6);
     if method == Method::GET && !is_resized && threads > 1 {
         if let Some(meta) = fetch_file_meta(&state, &file_id, &upstream_url, auth.clone()).await {
-            const CHUNK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB per long-lived TCP stream
             if meta.accept_ranges && meta.total_size > CHUNK_SIZE {
                 let range_hdr = req_headers
                     .get(header::RANGE)
@@ -286,6 +318,8 @@ async fn handle_stream(
                 if req_len > CHUNK_SIZE {
                     return build_streaming_multithread_response(
                         state.client.clone(),
+                        state.chunk_cache.clone(),
+                        file_id,
                         upstream_url,
                         auth,
                         meta,
@@ -293,7 +327,6 @@ async fn handle_stream(
                         end,
                         is_partial,
                         threads,
-                        CHUNK_SIZE,
                     );
                 }
             }
@@ -333,15 +366,51 @@ struct StreamingChunkWorker {
 
 fn spawn_streaming_chunk_worker(
     client: reqwest::Client,
+    chunk_cache: Arc<RwLock<ChunkCache>>,
+    file_id: String,
     url: String,
     auth: Option<(&'static str, String)>,
     start: u64,
     end: u64,
+    total_size: u64,
 ) -> StreamingChunkWorker {
     // Enough channel slots to buffer an 8 MiB chunk (~16–64 KiB packets) smoothly in RAM while prefetching
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(512);
 
     let handle = tokio::spawn(async move {
+        let chunk_idx = start / CHUNK_SIZE;
+        let aligned_start = chunk_idx * CHUNK_SIZE;
+        let aligned_end = ((chunk_idx + 1) * CHUNK_SIZE - 1).min(total_size - 1);
+        let is_full_aligned = start == aligned_start && end == aligned_end;
+
+        // 1. Fast path: check 8 MiB aligned chunk cache (0ms latency on seeks/header re-reads)
+        if end <= aligned_end {
+            if let Some(cached) = chunk_cache.read().await.get(&file_id, chunk_idx) {
+                let rel_start = (start - aligned_start) as usize;
+                let rel_end = (end - aligned_start + 1) as usize;
+                if rel_end <= cached.len() && rel_start < rel_end {
+                    let slice = cached.slice(rel_start..rel_end);
+                    // Emit in 256 KiB slices so backpressure and cancellation stay responsive
+                    let mut pos = 0usize;
+                    while pos < slice.len() {
+                        let next_pos = (pos + 256 * 1024).min(slice.len());
+                        if tx.send(Ok(slice.slice(pos..next_pos))).await.is_err() {
+                            return;
+                        }
+                        pos = next_pos;
+                    }
+                    return;
+                }
+            }
+        }
+
+        // 2. Network streaming path (also populates cache when reading a full aligned chunk)
+        let mut cache_buf: Option<Vec<u8>> = if is_full_aligned {
+            Some(Vec::with_capacity((end - start + 1) as usize))
+        } else {
+            None
+        };
+
         let mut cur = start;
         let mut attempts = 0usize;
 
@@ -408,11 +477,23 @@ fn spawn_streaming_chunk_worker(
                         } else {
                             b
                         };
+                        if let Some(buf) = cache_buf.as_mut() {
+                            buf.extend_from_slice(&slice);
+                        }
                         cur += slice.len() as u64;
                         if tx.send(Ok(slice)).await.is_err() {
                             return;
                         }
                         if cur > end {
+                            if let Some(buf) = cache_buf.take() {
+                                if buf.len() as u64 == (end - start + 1) {
+                                    chunk_cache.write().await.insert(
+                                        file_id,
+                                        chunk_idx,
+                                        Bytes::from(buf),
+                                    );
+                                }
+                            }
                             return;
                         }
                     }
@@ -450,6 +531,8 @@ fn spawn_streaming_chunk_worker(
 #[allow(clippy::too_many_arguments)]
 fn build_streaming_multithread_response(
     client: reqwest::Client,
+    chunk_cache: Arc<RwLock<ChunkCache>>,
+    file_id: String,
     upstream_url: String,
     auth: Option<(&'static str, String)>,
     meta: FileMeta,
@@ -457,7 +540,6 @@ fn build_streaming_multithread_response(
     end: u64,
     is_partial: bool,
     threads: usize,
-    chunk_size: u64,
 ) -> Response {
     let content_length = end - start + 1;
     let status = if is_partial {
@@ -471,38 +553,46 @@ fn build_streaming_multithread_response(
     tokio::spawn(async move {
         let mut workers: VecDeque<StreamingChunkWorker> = VecDeque::new();
         let mut next_offset = start;
+        let total_size = meta.total_size;
 
-        // Immediately start worker 0 so the very first packet streams out with zero wait
-        let c0_end = (next_offset + chunk_size - 1).min(end);
+        // Align first chunk boundary to CHUNK_SIZE so every subsequent chunk is 8 MiB aligned and cacheable
+        let first_chunk_end = (((next_offset / CHUNK_SIZE) + 1) * CHUNK_SIZE - 1).min(end);
         workers.push_back(spawn_streaming_chunk_worker(
             client.clone(),
+            chunk_cache.clone(),
+            file_id.clone(),
             upstream_url.clone(),
             auth.clone(),
             next_offset,
-            c0_end,
+            first_chunk_end,
+            total_size,
         ));
-        next_offset = c0_end + 1;
+        next_offset = first_chunk_end + 1;
 
-        let mut prefetch_unlocked = false;
+        let mut bytes_sent: u64 = 0;
 
         'outer: while let Some(mut active) = workers.pop_front() {
             loop {
-                // Once we start receiving real bytes (not a dead seek probe), launch remaining `threads - 1` workers
-                if prefetch_unlocked {
+                // Only unlock multi-thread prefetch once the player has consumed >= 1 MiB of real playback data
+                // (prevents short IINA/FFmpeg header & seek probes from firing wasted concurrent requests)
+                if bytes_sent >= PREFETCH_UNLOCK_BYTES {
                     while next_offset <= end && (workers.len() + 1) < threads {
                         if out_tx.is_closed() {
                             active.handle.abort();
                             break 'outer;
                         }
                         let c_start = next_offset;
-                        let c_end = (c_start + chunk_size - 1).min(end);
+                        let c_end = (((c_start / CHUNK_SIZE) + 1) * CHUNK_SIZE - 1).min(end);
                         next_offset = c_end + 1;
                         workers.push_back(spawn_streaming_chunk_worker(
                             client.clone(),
+                            chunk_cache.clone(),
+                            file_id.clone(),
                             upstream_url.clone(),
                             auth.clone(),
                             c_start,
                             c_end,
+                            total_size,
                         ));
                     }
                 }
@@ -517,9 +607,7 @@ fn build_streaming_multithread_response(
 
                 match item {
                     Some(Ok(bytes)) => {
-                        if !prefetch_unlocked {
-                            prefetch_unlocked = true;
-                        }
+                        bytes_sent += bytes.len() as u64;
                         if out_tx.send(Ok(bytes)).await.is_err() {
                             active.handle.abort();
                             break 'outer;
@@ -531,7 +619,23 @@ fn build_streaming_multithread_response(
                         break 'outer;
                     }
                     None => {
-                        // Current 8 MiB chunk finished; immediately move to next already-prefetched chunk
+                        // If chunk 0 was smaller than 1 MiB (e.g. seek landed near an 8 MiB boundary),
+                        // ensure the next chunk is queued even before PREFETCH_UNLOCK_BYTES is reached.
+                        if workers.is_empty() && next_offset <= end {
+                            let c_start = next_offset;
+                            let c_end = (((c_start / CHUNK_SIZE) + 1) * CHUNK_SIZE - 1).min(end);
+                            next_offset = c_end + 1;
+                            workers.push_back(spawn_streaming_chunk_worker(
+                                client.clone(),
+                                chunk_cache.clone(),
+                                file_id.clone(),
+                                upstream_url.clone(),
+                                auth.clone(),
+                                c_start,
+                                c_end,
+                                total_size,
+                            ));
+                        }
                         break;
                     }
                 }

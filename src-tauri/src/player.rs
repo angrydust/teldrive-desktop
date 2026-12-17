@@ -90,6 +90,37 @@ pub fn detect_players() -> Vec<DetectedPlayer> {
     players
 }
 
+#[cfg(target_os = "macos")]
+fn launch_iina(stream_url: &str) -> Result<(), String> {
+    let cli_candidates = [
+        Some(std::path::PathBuf::from("/Applications/IINA.app/Contents/MacOS/iina-cli")),
+        dirs::home_dir().map(|h| h.join("Applications/IINA.app/Contents/MacOS/iina-cli")),
+    ];
+
+    if let Some(cli) = cli_candidates.into_iter().flatten().find(|p| p.exists()) {
+        Command::new(cli)
+            .args([
+                "--no-stdin",
+                "--mpv-cache=yes",
+                "--mpv-demuxer-max-bytes=150MiB",
+                "--mpv-demuxer-max-back-bytes=50MiB",
+                "--mpv-demuxer-readahead-secs=60",
+                "--mpv-network-timeout=30",
+                "--mpv-force-seekable=yes",
+                stream_url,
+            ])
+            .spawn()
+            .map_err(|e| format!("无法启动 IINA: {e}"))?;
+        return Ok(());
+    }
+
+    Command::new("open")
+        .args(["-a", "IINA", stream_url])
+        .spawn()
+        .map_err(|e| format!("无法启动 IINA: {e}"))?;
+    Ok(())
+}
+
 pub fn launch_external_player(
     stream_url: &str,
     player_id: &str,
@@ -99,10 +130,7 @@ pub fn launch_external_player(
     {
         match player_id {
             "iina" => {
-                Command::new("open")
-                    .args(["-a", "IINA", stream_url])
-                    .spawn()
-                    .map_err(|e| format!("无法启动 IINA: {e}"))?;
+                launch_iina(stream_url)?;
             }
             "vlc" => {
                 Command::new("open")
@@ -155,11 +183,12 @@ pub fn launch_external_player(
             }
             _ => {
                 // "system": prefer IINA > VLC > QuickTime Player so streaming URLs open in a real media player rather than Safari
-                if Path::new("/Applications/IINA.app").exists() {
-                    Command::new("open")
-                        .args(["-a", "IINA", stream_url])
-                        .spawn()
-                        .map_err(|e| format!("无法启动 IINA: {e}"))?;
+                if Path::new("/Applications/IINA.app").exists()
+                    || dirs::home_dir()
+                        .map(|h| h.join("Applications/IINA.app").exists())
+                        .unwrap_or(false)
+                {
+                    launch_iina(stream_url)?;
                 } else if Path::new("/Applications/VLC.app").exists() {
                     Command::new("open")
                         .args(["-a", "VLC", stream_url])
