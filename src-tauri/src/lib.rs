@@ -171,8 +171,17 @@ pub fn run() {
                 .build()
                 .expect("failed to build HTTP client");
 
+            // Dedicated HTTP/1.1 client for media streaming & multi-TCP range prefetch:
+            // Avoids HTTP/2 single-TCP head-of-line blocking and ensures instant TCP teardown on seek.
+            let stream_client = reqwest::Client::builder()
+                .http1_only()
+                .tcp_nodelay(true)
+                .pool_max_idle_per_host(24)
+                .build()
+                .expect("failed to build streaming HTTP/1.1 client");
+
             let proxy = tauri::async_runtime::block_on(start_local_proxy(
-                client.clone(),
+                stream_client,
                 config.clone(),
             ))
             .expect("failed to start local stream proxy");

@@ -11,10 +11,23 @@ use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
+
+fn log_proxy(msg: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/teldrive-proxy.log")
+    {
+        let ts = chrono::Local::now().format("%H:%M:%S%.3f");
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
 
 const CHUNK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB aligned chunk per long-lived TCP stream
 const MAX_CACHED_CHUNKS: usize = 12; // Up to 96 MiB in-memory chunk cache for instant seek/replay
@@ -334,6 +347,18 @@ async fn handle_stream(
     }
 
     // Single-stream passthrough for HEAD, thumbnails, short seek probes, or 1 thread
+    if !is_resized {
+        let range_str = req_headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("none");
+        log_proxy(&format!(
+            "PASSTHROUGH {} fid={} range={}",
+            method,
+            &file_id[..file_id.len().min(8)],
+            range_str
+        ));
+    }
     let req_method = if method == Method::HEAD {
         reqwest::Method::HEAD
     } else {
@@ -374,8 +399,8 @@ fn spawn_streaming_chunk_worker(
     end: u64,
     total_size: u64,
 ) -> StreamingChunkWorker {
-    // Enough channel slots to buffer an 8 MiB chunk (~16–64 KiB packets) smoothly in RAM while prefetching
-    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(512);
+    // Enough channel slots to buffer an entire 8 MiB chunk even with 4 KiB TLS records
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(2048);
 
     let handle = tokio::spawn(async move {
         let chunk_idx = start / CHUNK_SIZE;
@@ -548,12 +573,25 @@ fn build_streaming_multithread_response(
         StatusCode::OK
     };
 
-    let (out_tx, out_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+    let (out_tx, out_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(128);
 
     tokio::spawn(async move {
+        let req_t0 = Instant::now();
+        let mut first_byte_logged = false;
+        let mut prefetch_logged = false;
         let mut workers: VecDeque<StreamingChunkWorker> = VecDeque::new();
         let mut next_offset = start;
         let total_size = meta.total_size;
+        let log_fid = file_id.clone();
+
+        log_proxy(&format!(
+            "STREAM START fid={} range={}..{} ({:.1}MiB) threads={}",
+            &log_fid[..log_fid.len().min(8)],
+            start,
+            end,
+            content_length as f64 / 1048576.0,
+            threads
+        ));
 
         // Align first chunk boundary to CHUNK_SIZE so every subsequent chunk is 8 MiB aligned and cacheable
         let first_chunk_end = (((next_offset / CHUNK_SIZE) + 1) * CHUNK_SIZE - 1).min(end);
@@ -576,6 +614,15 @@ fn build_streaming_multithread_response(
                 // Only unlock multi-thread prefetch once the player has consumed >= 1 MiB of real playback data
                 // (prevents short IINA/FFmpeg header & seek probes from firing wasted concurrent requests)
                 if bytes_sent >= PREFETCH_UNLOCK_BYTES {
+                    if !prefetch_logged {
+                        prefetch_logged = true;
+                        log_proxy(&format!(
+                            "PREFETCH UNLOCK fid={} offset={} (+{:.2}s)",
+                            &log_fid[..log_fid.len().min(8)],
+                            start,
+                            req_t0.elapsed().as_secs_f64()
+                        ));
+                    }
                     while next_offset <= end && (workers.len() + 1) < threads {
                         if out_tx.is_closed() {
                             active.handle.abort();
@@ -607,6 +654,15 @@ fn build_streaming_multithread_response(
 
                 match item {
                     Some(Ok(bytes)) => {
+                        if !first_byte_logged {
+                            first_byte_logged = true;
+                            log_proxy(&format!(
+                                "FIRST BYTE fid={} offset={} ttfb={:.2}s",
+                                &log_fid[..log_fid.len().min(8)],
+                                start,
+                                req_t0.elapsed().as_secs_f64()
+                            ));
+                        }
                         bytes_sent += bytes.len() as u64;
                         if out_tx.send(Ok(bytes)).await.is_err() {
                             active.handle.abort();
@@ -614,6 +670,12 @@ fn build_streaming_multithread_response(
                         }
                     }
                     Some(Err(e)) => {
+                        log_proxy(&format!(
+                            "STREAM ERR fid={} offset={} err={}",
+                            &log_fid[..log_fid.len().min(8)],
+                            start,
+                            e
+                        ));
                         let _ = out_tx.send(Err(e)).await;
                         active.handle.abort();
                         break 'outer;
@@ -646,6 +708,15 @@ fn build_streaming_multithread_response(
         for w in workers {
             w.handle.abort();
         }
+        let elapsed = req_t0.elapsed().as_secs_f64().max(0.001);
+        log_proxy(&format!(
+            "STREAM END fid={} offset={} sent={:.2}MiB dur={:.2}s avg={:.2}MiB/s",
+            &log_fid[..log_fid.len().min(8)],
+            start,
+            bytes_sent as f64 / 1048576.0,
+            elapsed,
+            (bytes_sent as f64 / 1048576.0) / elapsed
+        ));
     });
 
     let stream = futures_util::stream::unfold(out_rx, |mut rx| async {
