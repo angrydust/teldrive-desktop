@@ -55,7 +55,7 @@ function ThumbnailImage({ file }: { file: FileEntry }) {
   }, [file.id, file.name, isImage]);
 
   if (!isImage || !src || failed) {
-    return <FileIcon file={file} className="size-11" />;
+    return <FileIcon file={file} className="size-10" />;
   }
 
   return (
@@ -90,7 +90,6 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
   const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // Modals & menus
   const [menuFileId, setMenuFileId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<FileEntry | null>(null);
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
@@ -183,7 +182,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
 
   const handleDownload = async (file: FileEntry) => {
     if (file.kind === "folder") {
-      toast("暂不支持直接下载文件夹，请进入文件夹选择文件", "info");
+      toast("请进入文件夹后选择需要下载的文件", "info");
       return;
     }
     try {
@@ -193,7 +192,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
         fileSize: file.size ?? undefined,
       });
       upsertDownload(task);
-      toast(`开始多线程下载「${file.name}」(${task.threads} 线程)`, "success");
+      toast(`开始下载「${file.name}」（${task.threads} 线程）`, "success");
     } catch (e) {
       toast(String(e), "error");
     }
@@ -239,7 +238,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
         await teldriveApi.bulkTrashFiles(ids);
       }
       setSelectedIds(new Set());
-      toast(`已移入回收站 (${ids.length})`, "success");
+      toast(`已移入回收站（${ids.length}）`, "success");
       invalidate();
     } catch (e) {
       toast(String(e), "error");
@@ -247,26 +246,26 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full bg-[var(--bg-canvas)]">
       {/* Toolbar */}
-      <div className="px-5 py-3 border-b border-zinc-200/80 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 h-12 shrink-0 hairline-b flex items-center justify-between gap-3">
         {/* Breadcrumbs */}
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+        <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto">
           {mode === "starred" ? (
-            <div className="flex items-center gap-2 text-base font-semibold">
+            <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--ink-primary)]">
               <Star className="size-4 text-amber-500 fill-amber-500" />
-              <span>已收藏文件</span>
+              <span>已收藏</span>
             </div>
           ) : (
             folderStack.map((crumb, idx) => (
-              <div key={idx} className="flex items-center gap-1 shrink-0">
-                {idx > 0 && <ChevronRight className="size-4 text-zinc-400" />}
+              <div key={idx} className="flex items-center gap-0.5 shrink-0">
+                {idx > 0 && <ChevronRight className="size-3.5 text-[var(--ink-muted)]" />}
                 <button
                   onClick={() => navigateToBreadcrumb(idx)}
-                  className={`px-2 py-1 rounded-lg text-sm transition-colors ${
+                  className={`px-2 py-1 rounded-md text-[13.5px] transition-colors ${
                     idx === folderStack.length - 1
-                      ? "font-semibold text-zinc-900 dark:text-zinc-100"
-                      : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      ? "font-semibold text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   {crumb.name}
@@ -277,19 +276,21 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
         </div>
 
         {/* Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {mode === "files" && (
             <>
               <button
                 onClick={() => setUploadOpen(true)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium shadow-xs transition-colors"
+                style={{ backgroundColor: "var(--accent)" }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-white text-[12.5px] font-medium hover:opacity-95 transition-opacity"
               >
                 <Upload className="size-3.5" />
-                上传文件
+                上传
               </button>
               <button
                 onClick={() => setCreateFolderOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-medium transition-colors"
+                style={{ backgroundColor: "var(--bg-surface)" }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--ink-primary)] text-[12.5px] font-medium hover:opacity-85 transition-opacity"
               >
                 <FolderPlus className="size-3.5" />
                 新建文件夹
@@ -297,12 +298,14 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
             </>
           )}
 
-          {/* Sort */}
-          <div className="flex items-center rounded-xl bg-zinc-100 dark:bg-zinc-800 p-0.5 text-xs">
+          <div
+            style={{ backgroundColor: "var(--bg-surface)" }}
+            className="flex items-center rounded-lg p-0.5 text-[12px]"
+          >
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as "name" | "updatedAt" | "size")}
-              className="bg-transparent px-2 py-1 outline-none text-zinc-700 dark:text-zinc-200"
+              className="bg-transparent px-2 py-1 outline-none text-[var(--ink-secondary)]"
             >
               <option value="name">名称</option>
               <option value="updatedAt">修改时间</option>
@@ -311,20 +314,23 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
             <button
               onClick={() => setOrder((o) => (o === "asc" ? "desc" : "asc"))}
               title={order === "asc" ? "升序" : "降序"}
-              className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700"
+              className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)]"
             >
               <ArrowUpDown className="size-3.5" />
             </button>
           </div>
 
-          {/* View mode */}
-          <div className="flex items-center rounded-xl bg-zinc-100 dark:bg-zinc-800 p-0.5">
+          <div
+            style={{ backgroundColor: "var(--bg-surface)" }}
+            className="flex items-center rounded-lg p-0.5"
+          >
             <button
               onClick={() => setViewMode("list")}
-              className={`p-1.5 rounded-lg transition-colors ${
+              style={viewMode === "list" ? { backgroundColor: "var(--bg-canvas)" } : undefined}
+              className={`p-1 rounded-md transition-colors ${
                 viewMode === "list"
-                  ? "bg-white dark:bg-zinc-700 shadow-xs text-blue-600 dark:text-blue-400"
-                  : "text-zinc-500"
+                  ? "shadow-xs text-[var(--ink-primary)]"
+                  : "text-[var(--ink-muted)]"
               }`}
               title="列表视图"
             >
@@ -332,10 +338,11 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
             </button>
             <button
               onClick={() => setViewMode("grid")}
-              className={`p-1.5 rounded-lg transition-colors ${
+              style={viewMode === "grid" ? { backgroundColor: "var(--bg-canvas)" } : undefined}
+              className={`p-1 rounded-md transition-colors ${
                 viewMode === "grid"
-                  ? "bg-white dark:bg-zinc-700 shadow-xs text-blue-600 dark:text-blue-400"
-                  : "text-zinc-500"
+                  ? "shadow-xs text-[var(--ink-primary)]"
+                  : "text-[var(--ink-muted)]"
               }`}
               title="网格视图"
             >
@@ -345,151 +352,160 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
 
           <button
             onClick={() => refetch()}
-            className="p-1.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500"
+            className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             title="刷新"
           >
-            <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} />
+            <RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
           </button>
         </div>
       </div>
 
-      {/* Bulk selection bar */}
+      {/* Selection bar */}
       {selectedIds.size > 0 && (
-        <div className="px-5 py-2 bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200/70 dark:border-blue-800/50 flex items-center justify-between text-xs">
-          <span className="font-medium text-blue-700 dark:text-blue-300">
-            已选择 {selectedIds.size} 项
+        <div
+          style={{ backgroundColor: "var(--bg-active)" }}
+          className="px-5 py-2 hairline-b flex items-center justify-between text-[12.5px]"
+        >
+          <span className="font-medium tabular" style={{ color: "var(--accent)" }}>
+            已选 {selectedIds.size} 项
           </span>
           <div className="flex items-center gap-2">
             <button
               onClick={() => setMoveTarget({ ids: Array.from(selectedIds) })}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] hairline hover:opacity-90 text-[var(--ink-primary)]"
             >
               <FolderInput className="size-3.5" />
-              批量移动
+              移动
             </button>
             <button
               onClick={() => handleTrash(Array.from(selectedIds))}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 text-white hover:bg-red-500"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-600 text-white hover:bg-red-500"
             >
               <Trash2 className="size-3.5" />
               移入回收站
             </button>
             <button
               onClick={() => setSelectedIds(new Set())}
-              className="px-2 py-1 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+              className="px-2 py-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
-              取消选择
+              取消
             </button>
           </div>
         </div>
       )}
 
-      {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-4">
+      {/* Main file surface */}
+      <div className="flex-1 overflow-y-auto">
         {isLoading ? (
           <div className="h-64 flex items-center justify-center">
-            <Loader2 className="size-6 animate-spin text-blue-500" />
+            <Loader2 className="size-5 animate-spin text-[var(--accent)]" />
           </div>
         ) : error ? (
-          <div className="h-64 flex flex-col items-center justify-center gap-3 text-center">
-            <p className="text-sm text-red-500">{String(error)}</p>
+          <div className="h-64 flex flex-col items-center justify-center gap-3 text-center px-6">
+            <p className="text-[13px] text-red-500">{String(error)}</p>
             <button
               onClick={() => refetch()}
-              className="px-4 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-medium"
+              style={{ backgroundColor: "var(--bg-surface)" }}
+              className="px-4 py-1.5 rounded-lg text-[12.5px] font-medium"
             >
               重试
             </button>
           </div>
         ) : items.length === 0 ? (
-          <div className="h-64 flex flex-col items-center justify-center gap-2 text-zinc-400">
-            <p className="text-sm">
-              {mode === "starred" ? "还没有收藏任何文件" : "当前目录为空"}
+          <div className="h-72 flex flex-col items-center justify-center gap-3 text-[var(--ink-muted)]">
+            <p className="text-[13.5px]">
+              {mode === "starred" ? "还没有收藏文件" : "此文件夹为空"}
             </p>
             {mode === "files" && (
               <button
                 onClick={() => setUploadOpen(true)}
-                className="mt-2 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-500"
+                style={{ backgroundColor: "var(--accent)" }}
+                className="px-4 py-2 rounded-lg text-white text-[13px] font-medium hover:opacity-95"
               >
-                上传第一个文件
+                上传文件
               </button>
             )}
           </div>
         ) : viewMode === "list" ? (
-          <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800/80 overflow-visible">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/50 text-left text-xs text-zinc-500">
-                  <th className="w-10 py-2.5 pl-3">
-                    <button onClick={toggleSelectAll} className="text-zinc-400 hover:text-zinc-700">
-                      {selectedIds.size === items.length && items.length > 0 ? (
-                        <CheckSquare className="size-4 text-blue-600" />
-                      ) : (
-                        <Square className="size-4" />
-                      )}
-                    </button>
-                  </th>
-                  <th className="py-2.5 font-medium">名称</th>
-                  <th className="w-28 py-2.5 font-medium">大小</th>
-                  <th className="w-40 py-2.5 font-medium">修改时间</th>
-                  <th className="w-44 py-2.5 pr-3 text-right font-medium">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
-                {items.map((file) => {
-                  const selected = selectedIds.has(file.id);
-                  const playable = isPlayableMedia(file);
-                  return (
-                    <tr
-                      key={file.id}
-                      onDoubleClick={() => handleOpenItem(file)}
-                      className={`group transition-colors ${
-                        selected
-                          ? "bg-blue-50/70 dark:bg-blue-950/30"
-                          : "hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
-                      }`}
-                    >
-                      <td className="py-2.5 pl-3">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSelect(file.id);
-                          }}
-                          className="text-zinc-400 hover:text-zinc-700"
-                        >
-                          {selected ? (
-                            <CheckSquare className="size-4 text-blue-600" />
-                          ) : (
-                            <Square className="size-4" />
-                          )}
-                        </button>
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        <button
-                          onClick={() => handleOpenItem(file)}
-                          className="flex items-center gap-2.5 text-left min-w-0 max-w-full"
-                        >
-                          <FileIcon file={file} className="size-5 shrink-0" />
-                          <span className="truncate font-medium text-zinc-800 dark:text-zinc-100 group-hover:text-blue-600 dark:group-hover:text-blue-400">
-                            {file.name}
-                          </span>
-                          {file.encryption && (
-                            <Lock className="size-3.5 text-zinc-400 shrink-0" />
-                          )}
-                        </button>
-                      </td>
-                      <td className="py-2.5 text-xs text-zinc-500">
-                        {file.kind === "folder" ? "-" : formatBytes(file.size)}
-                      </td>
-                      <td className="py-2.5 text-xs text-zinc-500">
-                        {formatDate(file.updatedAt)}
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        <div className="flex items-center justify-end gap-1 relative">
+          /* Full-bleed macOS Finder-like list table */
+          <table className="w-full text-[13px] border-collapse">
+            <thead
+              style={{ backgroundColor: "var(--bg-canvas)" }}
+              className="sticky top-0 z-10 hairline-b text-left text-[12px] text-[var(--ink-muted)]"
+            >
+              <tr>
+                <th className="w-11 py-2.5 pl-5">
+                  <button onClick={toggleSelectAll} className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)]">
+                    {selectedIds.size === items.length && items.length > 0 ? (
+                      <CheckSquare className="size-4" style={{ color: "var(--accent)" }} />
+                    ) : (
+                      <Square className="size-4" />
+                    )}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">名称</th>
+                <th className="w-28 py-2.5 font-medium text-right pr-6">大小</th>
+                <th className="w-40 py-2.5 font-medium">修改时间</th>
+                <th className="w-40 py-2.5 pr-5 text-right font-medium">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((file) => {
+                const selected = selectedIds.has(file.id);
+                const playable = isPlayableMedia(file);
+                return (
+                  <tr
+                    key={file.id}
+                    onDoubleClick={() => handleOpenItem(file)}
+                    style={selected ? { backgroundColor: "var(--bg-active)" } : undefined}
+                    className={`group hairline-b transition-colors ${
+                      selected ? "" : "hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <td className="py-2.5 pl-5">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelect(file.id);
+                        }}
+                        className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      >
+                        {selected ? (
+                          <CheckSquare className="size-4" style={{ color: "var(--accent)" }} />
+                        ) : (
+                          <Square className="size-4 opacity-40 group-hover:opacity-100 transition-opacity" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="py-2.5 pr-4 max-w-0">
+                      <button
+                        onClick={() => handleOpenItem(file)}
+                        className="flex items-center gap-2.5 text-left w-full min-w-0"
+                      >
+                        <FileIcon file={file} className="size-[18px] shrink-0" />
+                        <span className="truncate font-medium text-[var(--ink-primary)] group-hover:text-[var(--accent)] transition-colors">
+                          {file.name}
+                        </span>
+                        {file.encryption && (
+                          <Lock className="size-3 text-[var(--ink-muted)] shrink-0" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="py-2.5 text-[12.5px] text-[var(--ink-muted)] text-right pr-6 tabular">
+                      {file.kind === "folder" ? "—" : formatBytes(file.size)}
+                    </td>
+                    <td className="py-2.5 text-[12.5px] text-[var(--ink-muted)] tabular">
+                      {formatDate(file.updatedAt)}
+                    </td>
+                    <td className="py-2.5 pr-5">
+                      <div className="flex items-center justify-end gap-0.5 relative">
+                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition-opacity">
                           {playable && (
                             <button
                               onClick={() => handlePlayMedia(file)}
-                              title="播放（默认内置多线程播放器）"
-                              className="p-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60"
+                              title="播放"
+                              style={{ color: "var(--accent)" }}
+                              className="p-1.5 rounded-md hover:bg-[var(--bg-active)]"
                             >
                               <Play className="size-3.5 fill-current" />
                             </button>
@@ -498,7 +514,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
                             <button
                               onClick={() => handleDownload(file)}
                               title="多线程下载"
-                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+                              className="p-1.5 rounded-md text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
                             >
                               <Download className="size-3.5" />
                             </button>
@@ -506,134 +522,137 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
                           <button
                             onClick={() => handleToggleBookmark(file)}
                             title={mode === "starred" ? "取消收藏" : "收藏"}
-                            className="p-1.5 rounded-lg hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+                            className="p-1.5 rounded-md hover:bg-[var(--bg-hover)]"
                           >
                             <Star
                               className={`size-3.5 ${
                                 mode === "starred"
                                   ? "text-amber-500 fill-amber-500"
-                                  : "text-zinc-400"
+                                  : "text-[var(--ink-muted)]"
                               }`}
                             />
                           </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMenuFileId(menuFileId === file.id ? null : file.id);
-                            }}
-                            className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
-                          >
-                            <MoreHorizontal className="size-4" />
-                          </button>
-
-                          {menuFileId === file.id && (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="absolute right-0 top-8 z-30 w-44 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-xl py-1 text-xs"
-                            >
-                              {file.kind === "file" && (
-                                <button
-                                  onClick={() => {
-                                    setMenuFileId(null);
-                                    setPreviewFile(file);
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                                >
-                                  <Eye className="size-3.5" /> 预览
-                                </button>
-                              )}
-                              {playable && (
-                                <button
-                                  onClick={() => {
-                                    setMenuFileId(null);
-                                    handlePlayMedia(file, true);
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-blue-600 dark:text-blue-400"
-                                >
-                                  <Play className="size-3.5" /> 外部播放器打开
-                                </button>
-                              )}
-                              {file.kind === "file" && (
-                                <button
-                                  onClick={() => {
-                                    setMenuFileId(null);
-                                    handleDownload(file);
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                                >
-                                  <Download className="size-3.5" /> 多线程下载
-                                </button>
-                              )}
-                              <button
-                                onClick={() => {
-                                  setMenuFileId(null);
-                                  setRenameTarget(file);
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                              >
-                                <Edit3 className="size-3.5" /> 重命名
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setMenuFileId(null);
-                                  setMoveTarget({ ids: [file.id], isCopy: false });
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                              >
-                                <FolderInput className="size-3.5" /> 移动到...
-                              </button>
-                              {file.kind === "file" && (
-                                <button
-                                  onClick={() => {
-                                    setMenuFileId(null);
-                                    setMoveTarget({ ids: [file.id], isCopy: true });
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                                >
-                                  <Copy className="size-3.5" /> 复制到...
-                                </button>
-                              )}
-                              <button
-                                onClick={() => {
-                                  setMenuFileId(null);
-                                  setShareTarget(file);
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                              >
-                                <Share2 className="size-3.5" /> 分享链接
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setMenuFileId(null);
-                                  setDetailsTarget(file);
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                              >
-                                <Info className="size-3.5" /> 详细信息
-                              </button>
-                              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
-                              <button
-                                onClick={() => {
-                                  setMenuFileId(null);
-                                  handleTrash([file.id]);
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50"
-                              >
-                                <Trash2 className="size-3.5" /> 移入回收站
-                              </button>
-                            </div>
-                          )}
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuFileId(menuFileId === file.id ? null : file.id);
+                          }}
+                          className="p-1.5 rounded-md text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <MoreHorizontal className="size-4" />
+                        </button>
+
+                        {menuFileId === file.id && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            style={{ backgroundColor: "var(--bg-canvas)" }}
+                            className="absolute right-0 top-8 z-30 w-44 rounded-xl hairline shadow-xl py-1 text-[12.5px]"
+                          >
+                            {file.kind === "file" && (
+                              <button
+                                onClick={() => {
+                                  setMenuFileId(null);
+                                  setPreviewFile(file);
+                                }}
+                                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                              >
+                                <Eye className="size-3.5" /> 预览
+                              </button>
+                            )}
+                            {playable && (
+                              <button
+                                onClick={() => {
+                                  setMenuFileId(null);
+                                  handlePlayMedia(file, true);
+                                }}
+                                style={{ color: "var(--accent)" }}
+                                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                              >
+                                <Play className="size-3.5" /> 外部播放器打开
+                              </button>
+                            )}
+                            {file.kind === "file" && (
+                              <button
+                                onClick={() => {
+                                  setMenuFileId(null);
+                                  handleDownload(file);
+                                }}
+                                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                              >
+                                <Download className="size-3.5" /> 多线程下载
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                setMenuFileId(null);
+                                setRenameTarget(file);
+                              }}
+                              className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                            >
+                              <Edit3 className="size-3.5" /> 重命名
+                            </button>
+                            <button
+                              onClick={() => {
+                                setMenuFileId(null);
+                                setMoveTarget({ ids: [file.id], isCopy: false });
+                              }}
+                              className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                            >
+                              <FolderInput className="size-3.5" /> 移动
+                            </button>
+                            {file.kind === "file" && (
+                              <button
+                                onClick={() => {
+                                  setMenuFileId(null);
+                                  setMoveTarget({ ids: [file.id], isCopy: true });
+                                }}
+                                className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                              >
+                                <Copy className="size-3.5" /> 复制
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                setMenuFileId(null);
+                                setShareTarget(file);
+                              }}
+                              className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                            >
+                              <Share2 className="size-3.5" /> 分享链接
+                            </button>
+                            <button
+                              onClick={() => {
+                                setMenuFileId(null);
+                                setDetailsTarget(file);
+                              }}
+                              className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                            >
+                              <Info className="size-3.5" /> 详细信息
+                            </button>
+                            <div className="my-1 hairline-t" />
+                            <button
+                              onClick={() => {
+                                setMenuFileId(null);
+                                handleTrash([file.id]);
+                              }}
+                              className="w-full px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-500/10"
+                            >
+                              <Trash2 className="size-3.5" /> 移入回收站
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         ) : (
-          /* Grid View */
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+          /* Clean Grid View */
+          <div className="p-5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
             {items.map((file) => {
               const selected = selectedIds.has(file.id);
               const playable = isPlayableMedia(file);
@@ -641,51 +660,57 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
                 <div
                   key={file.id}
                   onDoubleClick={() => handleOpenItem(file)}
-                  className={`group relative rounded-2xl border overflow-hidden transition-all cursor-pointer ${
+                  style={
                     selected
-                      ? "border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/40 dark:bg-blue-950/20"
-                      : "border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/50 hover:border-zinc-300 dark:hover:border-zinc-700 hover:shadow-md"
-                  }`}
+                      ? { borderColor: "var(--accent)", backgroundColor: "var(--bg-active)" }
+                      : undefined
+                  }
+                  className="group relative rounded-xl hairline overflow-hidden transition-colors cursor-pointer bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
                 >
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleSelect(file.id);
                     }}
-                    className="absolute top-2 left-2 z-10 p-1 rounded-lg bg-white/85 dark:bg-zinc-900/85 opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="absolute top-2 left-2 z-10 p-1 rounded-md bg-[var(--bg-canvas)]/90 opacity-0 group-hover:opacity-100 transition-opacity"
                   >
                     {selected ? (
-                      <CheckSquare className="size-4 text-blue-600" />
+                      <CheckSquare className="size-4" style={{ color: "var(--accent)" }} />
                     ) : (
-                      <Square className="size-4 text-zinc-500" />
+                      <Square className="size-4 text-[var(--ink-muted)]" />
                     )}
                   </button>
 
                   <div
                     onClick={() => handleOpenItem(file)}
-                    className="aspect-[4/3] bg-zinc-100/80 dark:bg-zinc-900 flex items-center justify-center overflow-hidden"
+                    style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    className="aspect-[4/3] flex items-center justify-center overflow-hidden"
                   >
                     <ThumbnailImage file={file} />
                   </div>
 
-                  <div className="p-2.5 flex items-center justify-between gap-1.5">
+                  <div className="px-2.5 py-2 flex items-center justify-between gap-1.5">
                     <div className="min-w-0">
-                      <div className="text-xs font-medium truncate text-zinc-800 dark:text-zinc-100" title={file.name}>
+                      <div
+                        className="text-[12.5px] font-medium truncate text-[var(--ink-primary)]"
+                        title={file.name}
+                      >
                         {file.name}
                       </div>
-                      <div className="text-[11px] text-zinc-400">
+                      <div className="text-[11px] text-[var(--ink-muted)] tabular">
                         {file.kind === "folder" ? "文件夹" : formatBytes(file.size)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                       {playable && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             handlePlayMedia(file);
                           }}
-                          title="播放（默认内置多线程播放器）"
-                          className="p-1 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/60"
+                          title="播放"
+                          style={{ color: "var(--accent)" }}
+                          className="p-1 rounded-md hover:bg-[var(--bg-active)]"
                         >
                           <Play className="size-3.5 fill-current" />
                         </button>
@@ -697,7 +722,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
                             handleDownload(file);
                           }}
                           title="多线程下载"
-                          className="p-1 rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          className="p-1 rounded-md text-[var(--ink-muted)] hover:bg-[var(--bg-hover)]"
                         >
                           <Download className="size-3.5" />
                         </button>
@@ -711,11 +736,12 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
         )}
 
         {nextCursor && (
-          <div className="mt-5 flex justify-center">
+          <div className="py-5 flex justify-center">
             <button
               onClick={loadMore}
               disabled={loadingMore}
-              className="px-5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-medium flex items-center gap-2"
+              style={{ backgroundColor: "var(--bg-surface)" }}
+              className="px-5 py-1.5 rounded-lg text-[12.5px] font-medium flex items-center gap-2 hover:opacity-85"
             >
               {loadingMore && <Loader2 className="size-3.5 animate-spin" />}
               加载更多
@@ -743,12 +769,12 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
       {createFolderOpen && (
         <NamePromptModal
           title="新建文件夹"
-          placeholder="输入文件夹名称"
+          placeholder="文件夹名称"
           confirmLabel="创建"
           onClose={() => setCreateFolderOpen(false)}
           onConfirm={async (name) => {
             await teldriveApi.createFolder(name, currentFolder.id);
-            toast(`已创建文件夹「${name}」`, "success");
+            toast(`已创建「${name}」`, "success");
             invalidate();
           }}
         />
@@ -763,7 +789,7 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
           onClose={() => setRenameTarget(null)}
           onConfirm={async (name) => {
             await teldriveApi.updateFile(renameTarget.id, { name });
-            toast("重命名成功", "success");
+            toast("已重命名", "success");
             invalidate();
           }}
         />
@@ -771,16 +797,16 @@ export function FileBrowserView({ mode = "files" }: { mode?: "files" | "starred"
 
       {moveTarget && (
         <FolderPickerModal
-          title={moveTarget.isCopy ? "复制到文件夹" : "移动到文件夹"}
+          title={moveTarget.isCopy ? "复制到" : "移动到"}
           confirmLabel={moveTarget.isCopy ? "复制到此处" : "移动到此处"}
           onClose={() => setMoveTarget(null)}
           onConfirm={async (destId) => {
             if (moveTarget.isCopy) {
               await teldriveApi.copyFile(moveTarget.ids[0], destId);
-              toast("复制成功", "success");
+              toast("已复制", "success");
             } else if (moveTarget.ids.length === 1) {
               await teldriveApi.moveFile(moveTarget.ids[0], destId);
-              toast("移动成功", "success");
+              toast("已移动", "success");
             } else {
               await teldriveApi.bulkMoveFiles(moveTarget.ids, destId);
               toast(`已移动 ${moveTarget.ids.length} 项`, "success");

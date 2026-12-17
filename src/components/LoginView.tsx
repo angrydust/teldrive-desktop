@@ -10,7 +10,6 @@ import {
   Eye,
   EyeOff,
   Lock,
-  ArrowRight,
 } from "lucide-react";
 import { nativeApi, teldriveApi } from "../api/client";
 import type { AppConfig, TokenPair } from "../api/types";
@@ -33,24 +32,20 @@ export function LoginView({
   const [serverUrl, setServerUrl] = useState(config?.serverUrl || "");
   const [tab, setTab] = useState<LoginTab>("qr");
 
-  // QR login state
   const [qrFlowId, setQrFlowId] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [qrLoading, setQrLoading] = useState(false);
   const [qrNeedPassword, setQrNeedPassword] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
 
-  // Phone login state
   const [phoneNumber, setPhoneNumber] = useState("+86");
   const [phoneFlowId, setPhoneFlowId] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [phoneStep, setPhoneStep] = useState<"phone" | "code" | "password">("phone");
 
-  // Shared 2FA password
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // API Key login state
   const [apiKey, setApiKey] = useState(config?.apiKey || "");
   const [showApiKey, setShowApiKey] = useState(false);
 
@@ -79,14 +74,14 @@ export function LoginView({
     setConfig(saved);
     const me = await teldriveApi.getMe();
     setUser(me, null);
-    toast(`欢迎回来，${me.displayName || me.username || `User #${me.userId}`}`, "success");
+    toast(`已登录：${me.displayName || me.username || `User #${me.userId}`}`, "success");
     onSuccess();
   };
 
   const startQrLogin = async () => {
     const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
     if (!cleanUrl) {
-      toast("请先填写 TelDrive 服务器地址", "error");
+      toast("请先填写服务器地址", "error");
       return;
     }
     stopPolling();
@@ -100,7 +95,7 @@ export function LoginView({
         const img = await QRCode.toDataURL(res.qrUrl, {
           width: 220,
           margin: 2,
-          color: { dark: "#111827", light: "#ffffff" },
+          color: { dark: "#14181f", light: "#ffffff" },
         });
         setQrDataUrl(img);
       }
@@ -120,7 +115,7 @@ export function LoginView({
             const refreshed = await QRCode.toDataURL(poll.qrUrl, {
               width: 220,
               margin: 2,
-              color: { dark: "#111827", light: "#ffffff" },
+              color: { dark: "#14181f", light: "#ffffff" },
             });
             setQrDataUrl(refreshed);
           }
@@ -150,7 +145,7 @@ export function LoginView({
       const res = await teldriveApi.telegramPhoneStart(cleanUrl, phoneNumber.trim());
       setPhoneFlowId(res.flowId);
       setPhoneStep("code");
-      toast("验证码已发送到你的 Telegram 客户端", "success");
+      toast("验证码已发送至 Telegram", "success");
     } catch (err) {
       toast(String(err), "error");
     } finally {
@@ -172,7 +167,7 @@ export function LoginView({
         await finishBearerLogin(res);
       } else if (res.passwordRequired) {
         setPhoneStep("password");
-        toast("账号开启了两步验证，请输入云端密码", "info");
+        toast("请输入两步验证密码", "info");
       }
     } catch (err) {
       toast(String(err), "error");
@@ -204,7 +199,7 @@ export function LoginView({
     e.preventDefault();
     const cleanUrl = serverUrl.trim().replace(/\/+$/, "");
     if (!cleanUrl || !apiKey.trim()) {
-      toast("请填写服务器地址和 API Key", "error");
+      toast("请填写服务器地址与 API Key", "error");
       return;
     }
     setSubmitting(true);
@@ -219,7 +214,7 @@ export function LoginView({
       });
       setConfig(saved);
       setUser(me, null);
-      toast(`已通过 API Key 连接到 ${me.displayName || me.username || `User #${me.userId}`}`, "success");
+      toast(`已连接：${me.displayName || me.username || `User #${me.userId}`}`, "success");
       onSuccess();
     } catch (err) {
       toast(`连接失败：${String(err)}`, "error");
@@ -229,274 +224,310 @@ export function LoginView({
   };
 
   return (
-    <div className="h-full w-full flex flex-col items-center justify-center p-6 overflow-y-auto bg-zinc-50 dark:bg-zinc-950">
-      <div className="tauri-drag fixed top-0 left-0 right-0 h-10" />
-      <div className="w-full max-w-md rounded-3xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 shadow-xl p-6 space-y-5">
-        {/* Header */}
-        <div className="text-center space-y-2">
-          <div className="size-12 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-md">
-            <Cloud className="size-6 text-white" />
+    <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[400px_1fr] bg-[var(--bg-canvas)]">
+      <div className="tauri-drag fixed top-0 left-0 right-0 h-10 z-20" />
+
+      {/* Left architectural brand panel */}
+      <section className="hidden lg:flex flex-col justify-between p-10 pt-16 bg-[#0F172A] text-white select-none relative overflow-hidden">
+        <div
+          className="absolute -bottom-32 -left-24 size-96 rounded-full opacity-20 blur-3xl pointer-events-none"
+          style={{ backgroundColor: "#0066FF" }}
+        />
+
+        <div className="flex items-center gap-2.5 relative z-10">
+          <div className="size-8 rounded-lg bg-[#0066FF] flex items-center justify-center">
+            <Cloud className="size-4 text-white" />
           </div>
-          <h1 className="text-xl font-bold tracking-tight">登录 TelDrive</h1>
-          <p className="text-xs text-zinc-500">
-            支持与 Web 端一致的 Telegram 扫码 / 手机号登录，也支持桌面端 API Key 直连
+          <span className="font-semibold text-base tracking-[-0.015em]">TelDrive</span>
+        </div>
+
+        <div className="space-y-4 relative z-10">
+          <h1 className="text-[28px] font-semibold tracking-[-0.025em] leading-[1.2]">
+            你的 Telegram 云盘，原生桌面体验。
+          </h1>
+          <p className="text-[13.5px] leading-relaxed text-slate-400">
+            Rust 多线程分块上传与 Range 并发下载，内置多线程流媒体播放器，完整管理频道、分享与存储。
           </p>
         </div>
 
-        {/* Server URL */}
-        <div>
-          <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-            服务器地址 (Server URL)
-          </label>
-          <input
-            type="url"
-            value={serverUrl}
-            onChange={(e) => setServerUrl(e.target.value)}
-            placeholder="https://drive.example.com 或 http://localhost:8080"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none focus:ring-2 focus:ring-blue-500/40"
-          />
-        </div>
-
-        {/* Login Method Tabs */}
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => {
-              setTab("qr");
-              stopPolling();
-            }}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-xl transition-all ${
-              tab === "qr"
-                ? "bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-xs"
-                : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-            }`}
-          >
-            <QrCode className="size-3.5" /> 扫码登录
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab("phone");
-              stopPolling();
-            }}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-xl transition-all ${
-              tab === "phone"
-                ? "bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-xs"
-                : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-            }`}
-          >
-            <Phone className="size-3.5" /> 手机号
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab("apikey");
-              stopPolling();
-            }}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-xl transition-all ${
-              tab === "apikey"
-                ? "bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-xs"
-                : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-            }`}
-          >
-            <KeyRound className="size-3.5" /> API Key
-          </button>
-        </div>
-
-        {/* Tab 1: Telegram QR */}
-        {tab === "qr" && (
-          <div className="space-y-4">
-            {qrNeedPassword ? (
-              <form onSubmit={handleVerifyPassword} className="space-y-3">
-                <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 p-3 rounded-xl">
-                  <Lock className="size-4 shrink-0" />
-                  <span>扫码已确认，请输入你的 Telegram 两步验证密码</span>
-                </div>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="两步验证密码"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none focus:ring-2 focus:ring-blue-500/40"
-                />
-                <button
-                  type="submit"
-                  disabled={submitting || !password}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
-                >
-                  {submitting ? "验证中..." : "完成登录"}
-                </button>
-              </form>
-            ) : (
-              <div className="flex flex-col items-center gap-3 py-2">
-                {qrDataUrl ? (
-                  <>
-                    <div className="p-2 rounded-2xl bg-white border border-zinc-200 shadow-xs">
-                      <img src={qrDataUrl} alt="Telegram QR" className="size-48 rounded-xl" />
-                    </div>
-                    <p className="text-xs text-zinc-500 text-center">
-                      打开手机 Telegram → 设置 → 设备 → 关联桌面设备，扫描上方二维码
-                    </p>
-                    <button
-                      type="button"
-                      onClick={startQrLogin}
-                      className="flex items-center gap-1.5 text-xs text-blue-600 hover:underline"
-                    >
-                      <RefreshCw className="size-3.5" /> 刷新二维码
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={qrLoading}
-                    onClick={startQrLogin}
-                    className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium flex items-center justify-center gap-2"
-                  >
-                    {qrLoading ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <QrCode className="size-4" />
-                    )}
-                    {qrLoading ? "生成二维码中..." : "生成 Telegram 登录二维码"}
-                  </button>
-                )}
-              </div>
-            )}
+        <div className="space-y-2.5 text-[12.5px] text-slate-400 relative z-10 border-t border-white/10 pt-5">
+          <div className="flex items-center justify-between">
+            <span>上传引擎</span>
+            <span className="text-slate-200 tabular">自定义分块 / 1–16 并发</span>
           </div>
-        )}
+          <div className="flex items-center justify-between">
+            <span>下载与播放</span>
+            <span className="text-slate-200 tabular">多线程 Range 预读加速</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>认证方式</span>
+            <span className="text-slate-200">Telegram 会话 / API Key</span>
+          </div>
+        </div>
+      </section>
 
-        {/* Tab 2: Phone + Code + 2FA */}
-        {tab === "phone" && (
-          <div className="space-y-3">
-            {phoneStep === "phone" && (
-              <form onSubmit={handlePhoneStart} className="space-y-3">
-                <div>
-                  <label className="block text-xs text-zinc-500 mb-1">
-                    Telegram 手机号（含国际区号，如 +8613800138000）
-                  </label>
-                  <input
-                    type="tel"
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="+8613800138000"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none focus:ring-2 focus:ring-blue-500/40"
-                  />
-                </div>
+      {/* Right clean auth workspace */}
+      <section className="flex items-center justify-center p-8 overflow-y-auto">
+        <div className="w-full max-w-[380px] space-y-6">
+          <div className="space-y-1">
+            <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
+              连接到服务器
+            </h2>
+            <p className="text-[13px] text-[var(--ink-muted)]">
+              输入你的 TelDrive 实例地址并选择登录方式。
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[12.5px] font-medium text-[var(--ink-secondary)]">
+              服务器地址
+            </label>
+            <input
+              type="url"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://drive.example.com"
+              style={{ backgroundColor: "var(--bg-surface)" }}
+              className="w-full px-3.5 py-2.5 rounded-lg text-[13.5px] border border-transparent focus:border-[var(--accent)] focus:bg-[var(--bg-canvas)] outline-none transition-colors"
+            />
+          </div>
+
+          {/* Method segmented control */}
+          <div
+            style={{ backgroundColor: "var(--bg-surface)" }}
+            className="grid grid-cols-3 p-1 rounded-lg text-[12.5px] font-medium"
+          >
+            {(
+              [
+                { id: "qr", label: "扫码登录", icon: QrCode },
+                { id: "phone", label: "手机号", icon: Phone },
+                { id: "apikey", label: "API Key", icon: KeyRound },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
                 <button
-                  type="submit"
-                  disabled={submitting || !phoneNumber.trim()}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium flex items-center justify-center gap-1.5"
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(item.id);
+                    stopPolling();
+                  }}
+                  style={active ? { backgroundColor: "var(--bg-canvas)", color: "var(--ink-primary)" } : undefined}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-md transition-all ${
+                    active ? "shadow-xs" : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
                 >
-                  {submitting ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-                  发送验证码
+                  <Icon className="size-3.5" />
+                  {item.label}
                 </button>
-              </form>
-            )}
+              );
+            })}
+          </div>
 
-            {phoneStep === "code" && (
-              <form onSubmit={handleVerifyCode} className="space-y-3">
-                <div>
-                  <label className="block text-xs text-zinc-500 mb-1">输入 Telegram 收到的验证码</label>
-                  <input
-                    type="text"
-                    autoFocus
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    placeholder="例如 12345"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm tracking-widest outline-none focus:ring-2 focus:ring-blue-500/40"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPhoneStep("phone")}
-                    className="px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-medium"
-                  >
-                    返回
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting || !code.trim()}
-                    className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
-                  >
-                    {submitting ? "验证中..." : "验证并登录"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {phoneStep === "password" && (
-              <form onSubmit={handleVerifyPassword} className="space-y-3">
-                <div>
-                  <label className="block text-xs text-zinc-500 mb-1">输入两步验证密码 (2FA)</label>
+          {/* QR Login */}
+          {tab === "qr" && (
+            <div className="space-y-4">
+              {qrNeedPassword ? (
+                <form onSubmit={handleVerifyPassword} className="space-y-3">
+                  <div className="flex items-center gap-2 text-[12.5px] text-amber-700 dark:text-amber-300 bg-amber-500/10 p-3 rounded-lg">
+                    <Lock className="size-4 shrink-0" />
+                    <span>请输入 Telegram 两步验证密码以完成登录</span>
+                  </div>
                   <input
                     type="password"
                     autoFocus
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="两步验证密码"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none focus:ring-2 focus:ring-blue-500/40"
+                    style={{ backgroundColor: "var(--bg-surface)" }}
+                    className="w-full px-3.5 py-2.5 rounded-lg text-[13.5px] outline-none focus:border-[var(--accent)]"
                   />
+                  <button
+                    type="submit"
+                    disabled={submitting || !password}
+                    style={{ backgroundColor: "var(--accent)" }}
+                    className="w-full py-2.5 rounded-lg text-white text-[13.5px] font-medium disabled:opacity-50"
+                  >
+                    {submitting ? "验证中..." : "完成登录"}
+                  </button>
+                </form>
+              ) : qrDataUrl ? (
+                <div className="flex flex-col items-center gap-3.5 pt-1">
+                  <div className="p-2.5 rounded-xl bg-white hairline shadow-xs">
+                    <img src={qrDataUrl} alt="Telegram QR" className="size-48 rounded-lg" />
+                  </div>
+                  <p className="text-[12.5px] text-[var(--ink-muted)] text-center leading-relaxed">
+                    在手机 Telegram 中进入「设置 → 设备 → 关联桌面设备」扫描二维码
+                  </p>
+                  <button
+                    type="button"
+                    onClick={startQrLogin}
+                    style={{ color: "var(--accent)" }}
+                    className="flex items-center gap-1.5 text-[12.5px] font-medium hover:underline"
+                  >
+                    <RefreshCw className="size-3.5" /> 刷新二维码
+                  </button>
                 </div>
-                <button
-                  type="submit"
-                  disabled={submitting || !password}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
-                >
-                  {submitting ? "登录中..." : "完成登录"}
-                </button>
-              </form>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: API Key */}
-        {tab === "apikey" && (
-          <form onSubmit={handleApiKeyLogin} className="space-y-3">
-            <div>
-              <label className="block text-xs text-zinc-500 mb-1">
-                API Key (X-Api-Key)
-              </label>
-              <div className="relative">
-                <input
-                  type={showApiKey ? "text" : "password"}
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="输入你的 TelDrive API Key"
-                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm font-mono outline-none focus:ring-2 focus:ring-blue-500/40"
-                />
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setShowApiKey((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-600"
+                  disabled={qrLoading}
+                  onClick={startQrLogin}
+                  style={{ backgroundColor: "var(--accent)" }}
+                  className="w-full py-2.5 rounded-lg text-white text-[13.5px] font-medium flex items-center justify-center gap-2 disabled:opacity-50 hover:opacity-95 transition-opacity"
                 >
-                  {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  {qrLoading ? <Loader2 className="size-4 animate-spin" /> : <QrCode className="size-4" />}
+                  {qrLoading ? "生成二维码中..." : "获取登录二维码"}
                 </button>
-              </div>
-              <p className="text-[11px] text-zinc-400 mt-1.5">
-                提示：API Key 适合文件读写、上传下载与播放；若需管理 Bots、登录会话或 API Keys，请使用 Telegram 扫码/手机号登录。
-              </p>
+              )}
             </div>
-            <button
-              type="submit"
-              disabled={submitting || !serverUrl.trim() || !apiKey.trim()}
-              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
-            >
-              {submitting ? "连接中..." : "使用 API Key 登录"}
-            </button>
-          </form>
-        )}
+          )}
 
-        {onCancel && (
-          <button
-            type="button"
-            onClick={onCancel}
-            className="w-full py-2 text-xs text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-          >
-            返回主界面
-          </button>
-        )}
-      </div>
+          {/* Phone Login */}
+          {tab === "phone" && (
+            <div className="space-y-3">
+              {phoneStep === "phone" && (
+                <form onSubmit={handlePhoneStart} className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-[12.5px] text-[var(--ink-muted)]">
+                      国际格式手机号（如 +8613800138000）
+                    </label>
+                    <input
+                      type="tel"
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                      placeholder="+8613800138000"
+                      style={{ backgroundColor: "var(--bg-surface)" }}
+                      className="w-full px-3.5 py-2.5 rounded-lg text-[13.5px] tabular outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submitting || !phoneNumber.trim()}
+                    style={{ backgroundColor: "var(--accent)" }}
+                    className="w-full py-2.5 rounded-lg text-white text-[13.5px] font-medium disabled:opacity-50"
+                  >
+                    {submitting ? "发送中..." : "发送验证码"}
+                  </button>
+                </form>
+              )}
+
+              {phoneStep === "code" && (
+                <form onSubmit={handleVerifyCode} className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-[12.5px] text-[var(--ink-muted)]">
+                      Telegram 验证码
+                    </label>
+                    <input
+                      type="text"
+                      autoFocus
+                      value={code}
+                      onChange={(e) => setCode(e.target.value)}
+                      placeholder="输入收到的验证码"
+                      style={{ backgroundColor: "var(--bg-surface)" }}
+                      className="w-full px-3.5 py-2.5 rounded-lg text-[14px] tracking-widest tabular outline-none"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPhoneStep("phone")}
+                      style={{ backgroundColor: "var(--bg-surface)" }}
+                      className="px-4 py-2.5 rounded-lg text-[13px] font-medium"
+                    >
+                      返回
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting || !code.trim()}
+                      style={{ backgroundColor: "var(--accent)" }}
+                      className="flex-1 py-2.5 rounded-lg text-white text-[13.5px] font-medium disabled:opacity-50"
+                    >
+                      {submitting ? "验证中..." : "验证登录"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {phoneStep === "password" && (
+                <form onSubmit={handleVerifyPassword} className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-[12.5px] text-[var(--ink-muted)]">
+                      两步验证密码 (2FA)
+                    </label>
+                    <input
+                      type="password"
+                      autoFocus
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="输入云端密码"
+                      style={{ backgroundColor: "var(--bg-surface)" }}
+                      className="w-full px-3.5 py-2.5 rounded-lg text-[13.5px] outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submitting || !password}
+                    style={{ backgroundColor: "var(--accent)" }}
+                    className="w-full py-2.5 rounded-lg text-white text-[13.5px] font-medium disabled:opacity-50"
+                  >
+                    {submitting ? "登录中..." : "完成登录"}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* API Key Login */}
+          {tab === "apikey" && (
+            <form onSubmit={handleApiKeyLogin} className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="block text-[12.5px] text-[var(--ink-muted)]">API Key</label>
+                <div className="relative">
+                  <input
+                    type={showApiKey ? "text" : "password"}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="输入 X-Api-Key"
+                    style={{ backgroundColor: "var(--bg-surface)" }}
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-lg text-[13px] font-mono outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  >
+                    {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
+                <p className="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                  API Key 可管理文件、上传下载与播放；管理 Bots 和登录会话需使用 Telegram 扫码或手机号登录。
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting || !serverUrl.trim() || !apiKey.trim()}
+                style={{ backgroundColor: "var(--accent)" }}
+                className="w-full py-2.5 rounded-lg text-white text-[13.5px] font-medium disabled:opacity-50"
+              >
+                {submitting ? "连接中..." : "连接"}
+              </button>
+            </form>
+          )}
+
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="w-full py-1.5 text-[12.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            >
+              返回主界面
+            </button>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

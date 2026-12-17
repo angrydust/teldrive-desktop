@@ -202,9 +202,12 @@ export function SettingsView() {
   };
 
   return (
-    <div className="flex h-full overflow-hidden">
+    <div className="flex h-full overflow-hidden bg-[var(--bg-canvas)]">
       {/* Left settings sub-nav */}
-      <div className="w-52 shrink-0 border-r border-zinc-200/80 dark:border-zinc-800/80 p-3 space-y-1 overflow-y-auto">
+      <div
+        style={{ backgroundColor: "var(--bg-sidebar)" }}
+        className="w-48 shrink-0 hairline-r p-2.5 space-y-0.5 overflow-y-auto"
+      >
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = settingsTab === t.id;
@@ -212,13 +215,18 @@ export function SettingsView() {
             <button
               key={t.id}
               onClick={() => setSettingsTab(t.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
+              style={
                 active
-                  ? "bg-blue-500/12 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400"
-                  : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
+                  ? { backgroundColor: "var(--bg-active)", color: "var(--accent)" }
+                  : undefined
+              }
+              className={`w-full flex items-center gap-2.5 px-2.5 py-[7px] rounded-lg text-[13px] transition-colors ${
+                active
+                  ? "font-medium"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
-              <Icon className="size-4 shrink-0" />
+              <Icon className="size-4 shrink-0 opacity-85" />
               <span>{t.label}</span>
             </button>
           );

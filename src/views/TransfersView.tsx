@@ -37,43 +37,48 @@ export function TransfersView() {
   };
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="px-5 py-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between">
-        <div className="flex items-center gap-2">
+    <div className="flex flex-col h-full bg-[var(--bg-canvas)]">
+      <div className="px-5 h-12 shrink-0 hairline-b flex items-center justify-between">
+        <div
+          style={{ backgroundColor: "var(--bg-surface)" }}
+          className="inline-flex items-center p-0.5 rounded-lg text-[12.5px] font-medium"
+        >
           <button
             onClick={() => setTab("uploads")}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+            style={tab === "uploads" ? { backgroundColor: "var(--bg-canvas)" } : undefined}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all tabular ${
               tab === "uploads"
-                ? "bg-blue-600 text-white"
-                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
+                ? "shadow-xs text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             }`}
           >
             <Upload className="size-3.5" />
-            上传任务 ({uploads.length})
+            上传（{uploads.length}）
           </button>
           <button
             onClick={() => setTab("downloads")}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+            style={tab === "downloads" ? { backgroundColor: "var(--bg-canvas)" } : undefined}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all tabular ${
               tab === "downloads"
-                ? "bg-blue-600 text-white"
-                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
+                ? "shadow-xs text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             }`}
           >
             <Download className="size-3.5" />
-            下载任务 ({downloads.length})
+            下载（{downloads.length}）
           </button>
         </div>
 
         <button
           onClick={handleClear}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
         >
           <Trash2 className="size-3.5" />
           清除已完成
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-5 space-y-3">
+      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
         {tab === "uploads" ? (
           uploads.length === 0 ? (
             <div className="h-60 flex flex-col items-center justify-center text-zinc-400 text-sm">
@@ -86,7 +91,7 @@ export function TransfersView() {
               return (
                 <div
                   key={t.id}
-                  className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/50 space-y-2.5"
+                  className="px-5 py-4 space-y-2.5 hover:bg-[var(--bg-hover)] transition-colors"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -169,7 +174,7 @@ export function TransfersView() {
             return (
               <div
                 key={t.id}
-                className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/50 space-y-2.5"
+                className="px-5 py-4 space-y-2.5 hover:bg-[var(--bg-hover)] transition-colors"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
