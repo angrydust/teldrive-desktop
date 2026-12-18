@@ -129,8 +129,8 @@ impl DownloadManager {
         let tasks_ref = self.tasks.clone();
         let cancel_ref = self.cancel_flags.clone();
 
-        let auth_header = cfg.auth_header();
         let server_url = cfg.server_url.clone();
+        let config_mgr_clone = config_mgr.clone();
 
         tokio::spawn(async move {
             let result = run_download_job(
@@ -141,7 +141,7 @@ impl DownloadManager {
                 &save_path,
                 threads,
                 &server_url,
-                auth_header,
+                config_mgr_clone,
                 client,
                 cancel_flag.clone(),
                 tasks_ref.clone(),
@@ -212,7 +212,7 @@ async fn run_download_job(
     dest_path: &Path,
     threads: usize,
     server_url: &str,
-    auth: Option<(&'static str, String)>,
+    config_mgr: Arc<ConfigManager>,
     client: reqwest::Client,
     cancel_flag: Arc<AtomicBool>,
     tasks: Arc<Mutex<HashMap<String, DownloadTaskState>>>,
@@ -225,15 +225,41 @@ async fn run_download_job(
         urlencoding::encode(file_name)
     );
 
-    // 1. Probe via HEAD to check Content-Length and Accept-Ranges
-    let mut head_req = client.head(&url);
-    if let Some((k, v)) = &auth {
-        head_req = head_req.header(*k, v);
-    }
+    // 1. Probe via HEAD to check Content-Length and Accept-Ranges (with automatic 401 token refresh)
     let mut total_size = known_size.unwrap_or(0);
     let mut supports_range = false;
 
-    if let Ok(head_resp) = head_req.send().await {
+    let head_resp_opt = {
+        let cfg_now = config_mgr.get().await;
+        let mut head_req = client.head(&url);
+        if let Some((k, v)) = cfg_now.auth_header() {
+            head_req = head_req.header(k, v);
+        }
+        match head_req.send().await {
+            Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                if crate::api::refresh_tokens_if_needed(
+                    &client,
+                    &config_mgr,
+                    Some(&cfg_now.access_token),
+                )
+                .await
+                {
+                    let cfg_new = config_mgr.get().await;
+                    let mut retry_req = client.head(&url);
+                    if let Some((k, v)) = cfg_new.auth_header() {
+                        retry_req = retry_req.header(k, v);
+                    }
+                    retry_req.send().await.ok()
+                } else {
+                    Some(r)
+                }
+            }
+            Ok(r) => Some(r),
+            Err(_) => None,
+        }
+    };
+
+    if let Some(head_resp) = head_resp_opt {
         if head_resp.status().is_success() {
             if let Some(cl) = head_resp
                 .headers()
@@ -303,7 +329,7 @@ async fn run_download_job(
         if supports_range && total_size >= min_multi_threshold && threads > 1 {
             download_multi_threaded(
                 &url,
-                auth.clone(),
+                config_mgr.clone(),
                 &part_path,
                 total_size,
                 threads,
@@ -315,7 +341,7 @@ async fn run_download_job(
         } else {
             download_single_stream(
                 &url,
-                auth.clone(),
+                config_mgr.clone(),
                 &part_path,
                 client,
                 cancel_flag.clone(),
@@ -348,7 +374,7 @@ async fn run_download_job(
 #[allow(clippy::too_many_arguments)]
 async fn download_multi_threaded(
     url: &str,
-    auth: Option<(&'static str, String)>,
+    config_mgr: Arc<ConfigManager>,
     part_path: &Path,
     total_size: u64,
     threads: usize,
@@ -377,7 +403,7 @@ async fn download_multi_threaded(
         let end = ((i as u64 + 1) * chunk - 1).min(total_size - 1);
 
         let url = url.to_string();
-        let auth = auth.clone();
+        let config_mgr = config_mgr.clone();
         let part_path = part_path.to_path_buf();
         let client = client.clone();
         let cancel_flag = cancel_flag.clone();
@@ -398,14 +424,27 @@ async fn download_multi_threaded(
                     return Err("下载已取消".to_string());
                 }
 
+                let cfg_now = config_mgr.get().await;
                 let range_header = format!("bytes={cur_pos}-{end}");
                 let mut req = client.get(&url).header("Range", &range_header);
-                if let Some((k, v)) = &auth {
-                    req = req.header(*k, v);
+                if let Some((k, v)) = cfg_now.auth_header() {
+                    req = req.header(k, v);
                 }
 
                 let resp = match req.send().await {
                     Ok(r) if r.status().is_success() => r,
+                    Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                        if crate::api::refresh_tokens_if_needed(
+                            &client,
+                            &config_mgr,
+                            Some(&cfg_now.access_token),
+                        )
+                        .await
+                        {
+                            continue;
+                        }
+                        return Err("分片下载认证失败 (401 Unauthorized)".to_string());
+                    }
                     Ok(r) => {
                         if retries >= 3 {
                             return Err(format!("分片下载失败 ({})", r.status()));
@@ -499,17 +538,31 @@ async fn download_multi_threaded(
 
 async fn download_single_stream(
     url: &str,
-    auth: Option<(&'static str, String)>,
+    config_mgr: Arc<ConfigManager>,
     part_path: &Path,
     client: reqwest::Client,
     cancel_flag: Arc<AtomicBool>,
     downloaded_counter: Arc<AtomicU64>,
 ) -> Result<u64, String> {
-    let mut req = client.get(url);
-    if let Some((k, v)) = &auth {
-        req = req.header(*k, v);
+    let mut resp = {
+        let cfg_now = config_mgr.get().await;
+        let mut req = client.get(url);
+        if let Some((k, v)) = cfg_now.auth_header() {
+            req = req.header(k, v);
+        }
+        req.send().await.map_err(|e| format!("下载请求失败: {e}"))?
+    };
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let failed_tok = config_mgr.get().await.access_token;
+        if crate::api::refresh_tokens_if_needed(&client, &config_mgr, Some(&failed_tok)).await {
+            let cfg_new = config_mgr.get().await;
+            let mut req = client.get(url);
+            if let Some((k, v)) = cfg_new.auth_header() {
+                req = req.header(k, v);
+            }
+            resp = req.send().await.map_err(|e| format!("下载请求失败: {e}"))?;
+        }
     }
-    let resp = req.send().await.map_err(|e| format!("下载请求失败: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("下载失败 ({})", resp.status()));
     }

@@ -201,6 +201,27 @@ async fn handle_profile_photo(
         req = req.header(k, v);
     }
     match req.send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            if crate::api::refresh_tokens_if_needed(
+                &state.client,
+                &state.config,
+                Some(&cfg.access_token),
+            )
+            .await
+            {
+                let cfg_new = state.config.get().await;
+                let mut retry_req = state.client.get(&url);
+                if let Some((k, v)) = cfg_new.auth_header() {
+                    retry_req = retry_req.header(k, v);
+                }
+                match retry_req.send().await {
+                    Ok(r) => forward_reqwest_response(r),
+                    Err(e) => (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
+                }
+            } else {
+                forward_reqwest_response(resp)
+            }
+        }
         Ok(resp) => forward_reqwest_response(resp),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
     }
@@ -411,20 +432,40 @@ async fn handle_stream(
         reqwest::Method::GET
     };
 
-    let mut upstream_req = state.client.request(req_method, &upstream_url);
-    if let Some((k, v)) = auth {
-        upstream_req = upstream_req.header(k, v);
-    }
-
-    for hdr_name in [header::RANGE, header::IF_NONE_MATCH, header::IF_RANGE] {
-        if let Some(val) = req_headers.get(&hdr_name) {
-            if let Ok(s) = val.to_str() {
-                upstream_req = upstream_req.header(hdr_name.as_str(), s);
+    let build_passthrough = |auth_hdr: Option<(&'static str, String)>| {
+        let mut r = state.client.request(req_method.clone(), &upstream_url);
+        if let Some((k, v)) = auth_hdr {
+            r = r.header(k, v);
+        }
+        for hdr_name in [header::RANGE, header::IF_NONE_MATCH, header::IF_RANGE] {
+            if let Some(val) = req_headers.get(&hdr_name) {
+                if let Ok(s) = val.to_str() {
+                    r = r.header(hdr_name.as_str(), s);
+                }
             }
         }
-    }
+        r
+    };
 
-    match upstream_req.send().await {
+    let cfg_now = state.config.get().await;
+    match build_passthrough(cfg_now.auth_header()).send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            if crate::api::refresh_tokens_if_needed(
+                &state.client,
+                &state.config,
+                Some(&cfg_now.access_token),
+            )
+            .await
+            {
+                let cfg_new = state.config.get().await;
+                match build_passthrough(cfg_new.auth_header()).send().await {
+                    Ok(r) => forward_reqwest_response(r),
+                    Err(e) => (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
+                }
+            } else {
+                forward_reqwest_response(resp)
+            }
+        }
         Ok(resp) => forward_reqwest_response(resp),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("Upstream error: {e}")).into_response(),
     }
